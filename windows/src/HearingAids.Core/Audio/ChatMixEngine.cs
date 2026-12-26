@@ -5,8 +5,8 @@ namespace HearingAids.Core.Audio;
 /// <summary>
 /// Dual-channel (Main/Game + Chat/Discord) PC-side stereo 48 kHz mixer.
 /// Runs on a steady 5 ms cadence (240 stereo frames) so silent WASAPI loopback
-/// sources never stall the downstream USB stream, with a smooth soft-knee limiter
-/// above 0.85 to prevent harsh clipping or int16 wrap-around.
+/// sources never stall the downstream USB stream, with an 8-frame underrun fade-out
+/// and a C1-continuous soft-knee limiter above 0.75 to prevent harsh clipping.
 /// </summary>
 public sealed class ChatMixEngine
 {
@@ -49,8 +49,8 @@ public sealed class ChatMixEngine
         Span<float> mainScratch = stackalloc float[expectedSamples];
         Span<float> chatScratch = stackalloc float[expectedSamples];
 
-        _mainQueue.ReadOrZero(mainScratch);
-        _chatQueue.ReadOrZero(chatScratch);
+        _mainQueue.ReadOrFadeZero(mainScratch);
+        _chatQueue.ReadOrFadeZero(chatScratch);
 
         float gGame = _gameGain;
         float gChat = _chatGain;
@@ -93,6 +93,8 @@ public sealed class ChatMixEngine
         private int _readFrame;
         private int _writeFrame;
         private int _bufferedFrames;
+        private float _lastL;
+        private float _lastR;
 
         public FloatStereoQueue(int capacityFrames, int maxLatencyFrames)
         {
@@ -113,6 +115,8 @@ public sealed class ChatMixEngine
                 _readFrame = 0;
                 _writeFrame = 0;
                 _bufferedFrames = 0;
+                _lastL = 0f;
+                _lastR = 0f;
             }
         }
 
@@ -151,7 +155,7 @@ public sealed class ChatMixEngine
             }
         }
 
-        public void ReadOrZero(Span<float> destInterleavedStereo)
+        public void ReadOrFadeZero(Span<float> destInterleavedStereo)
         {
             int requestedFrames = destInterleavedStereo.Length / 2;
             lock (_gate)
@@ -167,10 +171,48 @@ public sealed class ChatMixEngine
 
                     _readFrame = (_readFrame + avail) % _capacityFrames;
                     _bufferedFrames -= avail;
+                    _lastL = destInterleavedStereo[(avail - 1) * 2];
+                    _lastR = destInterleavedStereo[(avail - 1) * 2 + 1];
                 }
 
                 if (avail < requestedFrames)
-                    destInterleavedStereo.Slice(avail * 2).Clear();
+                {
+                    int missing = requestedFrames - avail;
+                    const int fadeFrames = 8;
+                    if (_lastL == 0f && _lastR == 0f)
+                    {
+                        destInterleavedStereo.Slice(avail * 2).Clear();
+                    }
+                    else
+                    {
+                        for (int f = 0; f < missing; f++)
+                        {
+                            int idx = (avail + f) * 2;
+                            if (f < fadeFrames - 1)
+                            {
+                                float scale = (float)(fadeFrames - 1 - f) / fadeFrames;
+                                destInterleavedStereo[idx] = _lastL * scale;
+                                destInterleavedStereo[idx + 1] = _lastR * scale;
+                            }
+                            else
+                            {
+                                destInterleavedStereo[idx] = 0f;
+                                destInterleavedStereo[idx + 1] = 0f;
+                            }
+                        }
+
+                        if (missing >= fadeFrames)
+                        {
+                            _lastL = 0f;
+                            _lastR = 0f;
+                        }
+                        else
+                        {
+                            _lastL = destInterleavedStereo[(requestedFrames - 1) * 2];
+                            _lastR = destInterleavedStereo[(requestedFrames - 1) * 2 + 1];
+                        }
+                    }
+                }
             }
         }
     }

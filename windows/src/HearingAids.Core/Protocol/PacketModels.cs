@@ -59,6 +59,7 @@ public sealed record ControlSyncMessage(
     AudioSessionCategoryState SessionCategory,
     BluetoothProfileState BluetoothProfile,
     string RouteName,
-    string ControllerName) : BridgeMessage(BridgeMessageType.ControlSync);
+    string ControllerName,
+    bool TelemetryOnly = false) : BridgeMessage(BridgeMessageType.ControlSync);
 
 public readonly record struct BridgeFrame(uint Sequence, BridgeMessage Message);

@@ -3,28 +3,33 @@ import Network
 import HearingAidsCore
 
 /// Localhost TCP_NODELAY listener (127.0.0.1:49420) for Apple usbmuxd Lightning USB tunnels.
-/// Uses zero paid entitlements and requires no Local Network permission prompt.
+/// Uses monotonic uptimeNanoseconds for heartbeat timeout immunity against NTP/DST clock jumps (fixes M1).
 final class UsbListenerService {
     private let queue = DispatchQueue(label: "com.hearingaids.usb", qos: .userInteractive)
     private var listener: NWListener?
     private var activeConnection: NWConnection?
     private let decoder = FrameDecoder()
     private var sequence: UInt32 = 0
-    private var lastReceiveDate = Date()
+    private var lastReceiveUptimeNs: UInt64 = DispatchTime.now().uptimeNanoseconds
     private var heartbeatTimer: DispatchSourceTimer?
+    private var isStarted = false
 
     var onConnectionStateChanged: ((Bool, String) -> Void)?
     var onMessageReceived: ((BridgeMessage) -> Void)?
 
     func start() {
         queue.async { [weak self] in
-            self?.startListenerLocked()
+            guard let self else { return }
+            self.isStarted = true
+            self.startListenerLocked()
         }
     }
 
     func stop() {
         queue.async { [weak self] in
-            self?.stopAllLocked()
+            guard let self else { return }
+            self.isStarted = false
+            self.stopAllLocked()
         }
     }
 
@@ -35,7 +40,7 @@ final class UsbListenerService {
     }
 
     private func startListenerLocked() {
-        guard listener == nil else { return }
+        guard isStarted, listener == nil else { return }
 
         let tcpOptions = NWProtocolTCP.Options()
         tcpOptions.noDelay = true
@@ -50,7 +55,7 @@ final class UsbListenerService {
         do {
             let nwListener = try NWListener(using: params)
             nwListener.stateUpdateHandler = { [weak self] state in
-                guard let self else { return }
+                guard let self, self.isStarted else { return }
                 switch state {
                 case .ready:
                     self.onConnectionStateChanged?(false, "Ready on USB port \(ProtocolConstants.defaultBridgeTcpPort) — plug into PC")
@@ -78,19 +83,23 @@ final class UsbListenerService {
     }
 
     private func acceptConnectionLocked(_ connection: NWConnection) {
-        // Replace any previous stale USB socket cleanly.
+        guard isStarted else {
+            connection.cancel()
+            return
+        }
+
         closeActiveConnectionLocked(notifyDisconnected: false, reason: "Replaced by new PC connection")
 
         activeConnection = connection
         decoder.reset()
         sequence = 0
-        lastReceiveDate = Date()
+        lastReceiveUptimeNs = DispatchTime.now().uptimeNanoseconds
 
         connection.stateUpdateHandler = { [weak self, weak connection] state in
             guard let self, let connection, self.activeConnection === connection else { return }
             switch state {
             case .ready:
-                self.lastReceiveDate = Date()
+                self.lastReceiveUptimeNs = DispatchTime.now().uptimeNanoseconds
                 self.sendLocked(.hello(HelloPayload(role: .iosClient)))
                 self.startHeartbeatTimerLocked()
                 self.onConnectionStateChanged?(true, "Connected to Windows PC via Lightning USB")
@@ -114,7 +123,7 @@ final class UsbListenerService {
             if let data, !data.isEmpty {
                 self.decoder.append(data)
                 while let frame = self.decoder.nextFrame() {
-                    self.lastReceiveDate = Date()
+                    self.lastReceiveUptimeNs = DispatchTime.now().uptimeNanoseconds
                     self.onMessageReceived?(frame.message)
                 }
             }
@@ -134,8 +143,9 @@ final class UsbListenerService {
         timer.schedule(deadline: .now() + ProtocolConstants.heartbeatIntervalSec, repeating: ProtocolConstants.heartbeatIntervalSec)
         timer.setEventHandler { [weak self] in
             guard let self, self.activeConnection != nil else { return }
-            let elapsed = Date().timeIntervalSince(self.lastReceiveDate)
-            if elapsed > ProtocolConstants.heartbeatTimeoutSec {
+            let nowNs = DispatchTime.now().uptimeNanoseconds
+            let elapsedSec = Double(nowNs &- self.lastReceiveUptimeNs) / 1_000_000_000.0
+            if elapsedSec > ProtocolConstants.heartbeatTimeoutSec {
                 self.closeActiveConnectionLocked(notifyDisconnected: true, reason: "PC heartbeat timeout (1.5 s)")
                 return
             }

@@ -83,6 +83,11 @@ public partial class MainWindow : Window
         await _viewModel.RefreshDiagnosticsAsync();
     }
 
+    public void PrepareForSystemShutdown()
+    {
+        _forceExit = true;
+    }
+
     private void OnWindowClosing(object? sender, CancelEventArgs e)
     {
         if (!_forceExit && WindowState == WindowState.Minimized)
@@ -97,6 +102,10 @@ public partial class MainWindow : Window
         _trayIcon.Visible = false;
         _trayIcon.Dispose();
         _viewModel.EnsureSpeakersRestoredOnExit();
-        _ = _viewModel.DisposeAsync();
+        try
+        {
+            _viewModel.DisposeAsync().AsTask().Wait(TimeSpan.FromMilliseconds(1500));
+        }
+        catch { }
     }
 }

@@ -2,7 +2,8 @@ import SwiftUI
 import HearingAidsCore
 
 /// True OLED-black screen-awake Gaming Mode so iOS keeps GCController active in foreground
-/// with minimal battery drain and instant tap-to-wake controls for Mic Mute & ChatMix.
+/// with minimal battery drain and instant access to route status, Mic Mode dropdown,
+/// Mic Mute toggle, and ChatMix + Master sliders (Goal 7).
 struct GamingModeView: View {
     @ObservedObject var coordinator: BridgeCoordinator
     @State private var ultraDimVeil = false
@@ -25,7 +26,7 @@ struct GamingModeView: View {
                     ultraDimVeil = false
                 }
             } else {
-                VStack(spacing: 20) {
+                VStack(spacing: 16) {
                     HStack {
                         HStack(spacing: 8) {
                             Circle()
@@ -51,11 +52,32 @@ struct GamingModeView: View {
                             .foregroundStyle(.white.opacity(0.85))
                         Text("\(coordinator.bluetoothProfile.displayName) • \(coordinator.sessionCategory == .playback ? ".playback" : ".playAndRecord")")
                             .font(.caption)
-                            .foregroundStyle(.white.opacity(0.5))
+                            .foregroundStyle(coordinator.hfpMonoWarning ? .orange : .white.opacity(0.5))
                         Text(coordinator.controllerName.isEmpty ? "No Xbox controller" : coordinator.controllerName)
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.5))
                     }
+
+                    // Mic Mode dropdown (Spec Goal 7)
+                    HStack {
+                        Text("Mic Mode")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.6))
+                        Spacer()
+                        Picker("Mic Mode", selection: Binding(
+                            get: { coordinator.micMode },
+                            set: { coordinator.setMicMode($0) }
+                        )) {
+                            ForEach(MicMode.allCases) { mode in
+                                Text(mode.displayName).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .tint(.white.opacity(0.85))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
 
                     Button {
                         coordinator.toggleMicMute()
@@ -75,17 +97,32 @@ struct GamingModeView: View {
                             Text("Game \(Int(round(coordinator.gameGain)))%")
                             Spacer()
                             Text("Chat \(Int(round(coordinator.chatGain)))%")
+                            Spacer()
+                            Text("Master \(Int(round(coordinator.masterGain)))%")
                         }
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.white.opacity(0.6))
 
-                        Slider(value: $coordinator.gameGain, in: 0...100, step: 1)
-                            .tint(.white.opacity(0.6))
-                            .onChange(of: coordinator.gameGain) { _ in coordinator.onSliderChanged() }
+                        Slider(
+                            value: Binding(get: { coordinator.gameGain }, set: { coordinator.setGameGainFromUser($0) }),
+                            in: 0...100,
+                            step: 1
+                        )
+                        .tint(.white.opacity(0.6))
 
-                        Slider(value: $coordinator.chatGain, in: 0...100, step: 1)
-                            .tint(.blue.opacity(0.7))
-                            .onChange(of: coordinator.chatGain) { _ in coordinator.onSliderChanged() }
+                        Slider(
+                            value: Binding(get: { coordinator.chatGain }, set: { coordinator.setChatGainFromUser($0) }),
+                            in: 0...100,
+                            step: 1
+                        )
+                        .tint(.blue.opacity(0.7))
+
+                        Slider(
+                            value: Binding(get: { coordinator.masterGain }, set: { coordinator.setMasterGainFromUser($0) }),
+                            in: 0...100,
+                            step: 1
+                        )
+                        .tint(.green.opacity(0.65))
                     }
                     .padding(.horizontal, 4)
 

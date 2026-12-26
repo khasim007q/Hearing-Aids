@@ -193,6 +193,7 @@ public struct ControlSyncPayload: Equatable, Sendable {
     public var bluetoothProfile: BluetoothProfileState
     public var routeName: String
     public var controllerName: String
+    public var telemetryOnly: Bool
 
     public init(
         micMode: MicMode,
@@ -204,7 +205,8 @@ public struct ControlSyncPayload: Equatable, Sendable {
         sessionCategory: AudioSessionCategoryState,
         bluetoothProfile: BluetoothProfileState,
         routeName: String,
-        controllerName: String
+        controllerName: String,
+        telemetryOnly: Bool = false
     ) {
         self.micMode = micMode
         self.gameGain = min(gameGain, 100)
@@ -216,6 +218,7 @@ public struct ControlSyncPayload: Equatable, Sendable {
         self.bluetoothProfile = bluetoothProfile
         self.routeName = routeName
         self.controllerName = controllerName
+        self.telemetryOnly = telemetryOnly
     }
 }
 
@@ -286,11 +289,11 @@ public enum FrameCodec {
             return d
 
         case .audioDown(let pcm):
-            precondition(pcm.count % 4 == 0, "AudioDown PCM must be multiple of 4 bytes")
+            precondition(!pcm.isEmpty && pcm.count % 4 == 0, "AudioDown PCM must be positive multiple of 4 bytes")
             return pcm
 
         case .audioUp(let pcm):
-            precondition(pcm.count % 2 == 0, "AudioUp PCM must be multiple of 2 bytes")
+            precondition(!pcm.isEmpty && pcm.count % 2 == 0, "AudioUp PCM must be positive multiple of 2 bytes")
             return pcm
 
         case .gamepadState(let gp):
@@ -322,6 +325,7 @@ public enum FrameCodec {
             var flags: UInt8 = 0
             if cs.micMuted { flags |= 0x01 }
             if cs.audioSharingLikelyActive { flags |= 0x02 }
+            if cs.telemetryOnly { flags |= 0x04 }
             d.append(flags)
             d.append(cs.sessionCategory.rawValue)
             d.append(cs.bluetoothProfile.rawValue)
@@ -353,11 +357,11 @@ public enum FrameCodec {
             return .heartbeat(timestampMs: readInt64LE(b, 0))
 
         case .audioDown:
-            guard b.count % 4 == 0 else { return nil }
+            guard !b.isEmpty, b.count % 4 == 0 else { return nil }
             return .audioDown(payload)
 
         case .audioUp:
-            guard b.count % 2 == 0 else { return nil }
+            guard !b.isEmpty, b.count % 2 == 0 else { return nil }
             return .audioUp(payload)
 
         case .gamepadState:
@@ -410,7 +414,8 @@ public enum FrameCodec {
                 sessionCategory: category,
                 bluetoothProfile: profile,
                 routeName: routeStr,
-                controllerName: ctrlStr
+                controllerName: ctrlStr,
+                telemetryOnly: (b[4] & 0x04) != 0
             ))
         }
     }
@@ -553,8 +558,8 @@ public final class FrameDecoder {
         switch type {
         case .hello: return payloadLength == 12
         case .heartbeat: return payloadLength == 8
-        case .audioDown: return payloadLength % 4 == 0
-        case .audioUp: return payloadLength % 2 == 0
+        case .audioDown: return payloadLength > 0 && payloadLength % 4 == 0
+        case .audioUp: return payloadLength > 0 && payloadLength % 2 == 0
         case .gamepadState: return payloadLength == 12
         case .rumbleState: return payloadLength == 4
         case .controlSync: return payloadLength >= 9 && payloadLength <= 9 + (ProtocolConstants.maxStringUtf8Bytes * 2)

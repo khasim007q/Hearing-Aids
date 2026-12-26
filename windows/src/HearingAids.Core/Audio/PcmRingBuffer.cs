@@ -2,8 +2,9 @@ namespace HearingAids.Core.Audio;
 
 /// <summary>
 /// Thread-safe PCM ring buffer supporting multi-channel interleaved 16-bit audio,
-/// smooth underrun fade-to-zero, overflow latency clamping, and gentle clock-drift
-/// compensation (1-frame drop above high watermark, 1-frame hold below low watermark).
+/// smooth underrun fade-to-zero, overflow latency clamping, fast stall recovery,
+/// and gentle clock-drift compensation (1-frame drop above high watermark,
+/// 1-frame hold below low watermark).
 /// </summary>
 public sealed class PcmRingBuffer
 {
@@ -19,6 +20,10 @@ public sealed class PcmRingBuffer
     private int _readFrame;
     private int _writeFrame;
     private int _bufferedFrames;
+    private long _underrunCount;
+    private long _overflowDropFrames;
+    private long _driftDropCount;
+    private long _driftInsertCount;
 
     public PcmRingBuffer(
         int capacityFrames,
@@ -50,10 +55,10 @@ public sealed class PcmRingBuffer
         get { lock (_gate) return _bufferedFrames; }
     }
 
-    public long UnderrunCount { get; private set; }
-    public long OverflowDropFrames { get; private set; }
-    public long DriftDropCount { get; private set; }
-    public long DriftInsertCount { get; private set; }
+    public long UnderrunCount => Volatile.Read(ref _underrunCount);
+    public long OverflowDropFrames => Volatile.Read(ref _overflowDropFrames);
+    public long DriftDropCount => Volatile.Read(ref _driftDropCount);
+    public long DriftInsertCount => Volatile.Read(ref _driftInsertCount);
 
     public void Clear()
     {
@@ -77,9 +82,8 @@ public sealed class PcmRingBuffer
         {
             if (incomingFrames >= _capacityFrames)
             {
-                // Keep only the most recent _capacityFrames frames to clamp latency.
                 int skipFrames = incomingFrames - _capacityFrames;
-                OverflowDropFrames += skipFrames + _bufferedFrames;
+                _overflowDropFrames += skipFrames + _bufferedFrames;
                 _readFrame = 0;
                 _writeFrame = 0;
                 _bufferedFrames = 0;
@@ -91,7 +95,7 @@ public sealed class PcmRingBuffer
                 int drop = (_bufferedFrames + incomingFrames) - _capacityFrames;
                 _readFrame = (_readFrame + drop) % _capacityFrames;
                 _bufferedFrames -= drop;
-                OverflowDropFrames += drop;
+                _overflowDropFrames += drop;
             }
 
             int firstPartFrames = Math.Min(incomingFrames, _capacityFrames - _writeFrame);
@@ -119,6 +123,18 @@ public sealed class PcmRingBuffer
         int requestedFrames = destinationInterleaved.Length / _channels;
         lock (_gate)
         {
+            // Fast stall recovery: if a burst pushed latency past 2x high watermark, snap cleanly back near target.
+            int fastTrimThreshold = _highWatermarkFrames * 2;
+            if (_highWatermarkFrames > 0 &&
+                _bufferedFrames > fastTrimThreshold &&
+                _bufferedFrames > requestedFrames + _targetFrames)
+            {
+                int excess = _bufferedFrames - (requestedFrames + _targetFrames);
+                _readFrame = (_readFrame + excess) % _capacityFrames;
+                _bufferedFrames -= excess;
+                _driftDropCount += excess;
+            }
+
             bool dropOne = _bufferedFrames > _highWatermarkFrames && _bufferedFrames >= requestedFrames + 1;
             bool insertOne = !dropOne && _bufferedFrames > 0 && _bufferedFrames < _lowWatermarkFrames && requestedFrames >= 2 && _bufferedFrames >= requestedFrames - 1;
 
@@ -127,9 +143,8 @@ public sealed class PcmRingBuffer
             {
                 int realFrames = requestedFrames - 1;
                 ReadRealFramesLocked(destinationInterleaved.Slice(0, realFrames * _channels), realFrames);
-                // Repeat the last output frame cleanly to slow drain by 1 frame.
                 _lastOutputFrame.CopyTo(destinationInterleaved.Slice(realFrames * _channels, _channels));
-                DriftInsertCount++;
+                _driftInsertCount++;
                 return;
             }
 
@@ -142,15 +157,14 @@ public sealed class PcmRingBuffer
 
             if (dropOne)
             {
-                // Drop 1 oldest frame gently after serving this chunk to bring buffer back toward target.
                 _readFrame = (_readFrame + 1) % _capacityFrames;
                 _bufferedFrames--;
-                DriftDropCount++;
+                _driftDropCount++;
             }
 
             if (outIdx < requestedFrames)
             {
-                UnderrunCount++;
+                _underrunCount++;
                 int missing = requestedFrames - outIdx;
                 const int fadeFrames = 8;
                 for (int f = 0; f < missing; f++)
@@ -171,7 +185,6 @@ public sealed class PcmRingBuffer
                     }
                 }
 
-                // After fade-out completes, last frame is zero so subsequent empty reads are silent.
                 if (missing >= fadeFrames)
                 {
                     Array.Clear(_lastOutputFrame);

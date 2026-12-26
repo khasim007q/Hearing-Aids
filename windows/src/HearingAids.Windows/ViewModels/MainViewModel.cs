@@ -16,6 +16,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private readonly AppSettings _settings;
     private readonly BridgeCoordinatorService _coordinator;
     private bool _suppressRemoteEcho;
+    private bool _isRefreshingDevices;
 
     private bool _isConnected;
     private string _connectionStatus = "Starting...";
@@ -74,7 +75,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         get => _selectedMainDevice;
         set
         {
-            if (SetField(ref _selectedMainDevice, value))
+            if (SetField(ref _selectedMainDevice, value) && !_isRefreshingDevices)
             {
                 _settings.MainPlaybackDeviceId = value?.Id;
                 PersistAndApply(restartAudio: true, syncToPhone: false);
@@ -87,7 +88,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         get => _selectedChatDevice;
         set
         {
-            if (SetField(ref _selectedChatDevice, value))
+            if (SetField(ref _selectedChatDevice, value) && !_isRefreshingDevices)
             {
                 _settings.ChatPlaybackDeviceId = string.IsNullOrEmpty(value?.Id) ? null : value.Id;
                 PersistAndApply(restartAudio: true, syncToPhone: false);
@@ -100,7 +101,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         get => _selectedVirtualMicDevice;
         set
         {
-            if (SetField(ref _selectedVirtualMicDevice, value))
+            if (SetField(ref _selectedVirtualMicDevice, value) && !_isRefreshingDevices)
             {
                 _settings.VirtualMicDeviceId = string.IsNullOrEmpty(value?.Id) ? null : value.Id;
                 PersistAndApply(restartAudio: true, syncToPhone: false);
@@ -209,39 +210,59 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     public void RefreshAudioDevices()
     {
         var devices = WasapiAudioHost.EnumeratePlaybackDevices();
+        string? prevMain = _settings.MainPlaybackDeviceId;
+        string? prevChat = _settings.ChatPlaybackDeviceId;
+        string? prevMic = _settings.VirtualMicDeviceId;
 
-        MainDevices.Clear();
-        ChatDevices.Clear();
-        VirtualMicDevices.Clear();
-
-        ChatDevices.Add(NoneDevice);
-        VirtualMicDevices.Add(new AudioDeviceOption(string.Empty, "None (Disable Virtual Mic)", false));
-
-        foreach (var d in devices)
+        _isRefreshingDevices = true;
+        try
         {
-            MainDevices.Add(d);
-            ChatDevices.Add(d);
-            VirtualMicDevices.Add(d);
+            MainDevices.Clear();
+            ChatDevices.Clear();
+            VirtualMicDevices.Clear();
+
+            ChatDevices.Add(NoneDevice);
+            VirtualMicDevices.Add(new AudioDeviceOption(string.Empty, "None (Disable Virtual Mic)", false));
+
+            foreach (var d in devices)
+            {
+                MainDevices.Add(d);
+                ChatDevices.Add(d);
+                VirtualMicDevices.Add(d);
+            }
+
+            _selectedMainDevice = MainDevices.FirstOrDefault(d => d.Id == prevMain)
+                ?? MainDevices.FirstOrDefault(d => d.IsVirtualHint)
+                ?? MainDevices.FirstOrDefault();
+
+            _selectedChatDevice = ChatDevices.FirstOrDefault(d => d.Id == (prevChat ?? string.Empty))
+                ?? NoneDevice;
+
+            _selectedVirtualMicDevice = VirtualMicDevices.FirstOrDefault(d => d.Id == (prevMic ?? string.Empty))
+                ?? VirtualMicDevices.FirstOrDefault(d => d.IsVirtualHint && d.Id != _selectedMainDevice?.Id)
+                ?? VirtualMicDevices.FirstOrDefault();
+
+            _settings.MainPlaybackDeviceId = _selectedMainDevice?.Id;
+            _settings.ChatPlaybackDeviceId = string.IsNullOrEmpty(_selectedChatDevice?.Id) ? null : _selectedChatDevice.Id;
+            _settings.VirtualMicDeviceId = string.IsNullOrEmpty(_selectedVirtualMicDevice?.Id) ? null : _selectedVirtualMicDevice.Id;
+
+            OnPropertyChanged(nameof(SelectedMainDevice));
+            OnPropertyChanged(nameof(SelectedChatDevice));
+            OnPropertyChanged(nameof(SelectedVirtualMicDevice));
+        }
+        finally
+        {
+            _isRefreshingDevices = false;
         }
 
-        _selectedMainDevice = MainDevices.FirstOrDefault(d => d.Id == _settings.MainPlaybackDeviceId)
-            ?? MainDevices.FirstOrDefault(d => d.IsVirtualHint)
-            ?? MainDevices.FirstOrDefault();
+        bool changed = !string.Equals(prevMain, _settings.MainPlaybackDeviceId, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(prevChat, _settings.ChatPlaybackDeviceId, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(prevMic, _settings.VirtualMicDeviceId, StringComparison.OrdinalIgnoreCase);
 
-        _selectedChatDevice = ChatDevices.FirstOrDefault(d => d.Id == (_settings.ChatPlaybackDeviceId ?? string.Empty))
-            ?? NoneDevice;
-
-        _selectedVirtualMicDevice = VirtualMicDevices.FirstOrDefault(d => d.Id == (_settings.VirtualMicDeviceId ?? string.Empty))
-            ?? VirtualMicDevices.FirstOrDefault(d => d.IsVirtualHint && d.Id != _selectedMainDevice?.Id)
-            ?? VirtualMicDevices.FirstOrDefault();
-
-        _settings.MainPlaybackDeviceId = _selectedMainDevice?.Id;
-        _settings.ChatPlaybackDeviceId = string.IsNullOrEmpty(_selectedChatDevice?.Id) ? null : _selectedChatDevice.Id;
-        _settings.VirtualMicDeviceId = string.IsNullOrEmpty(_selectedVirtualMicDevice?.Id) ? null : _selectedVirtualMicDevice.Id;
-
-        OnPropertyChanged(nameof(SelectedMainDevice));
-        OnPropertyChanged(nameof(SelectedChatDevice));
-        OnPropertyChanged(nameof(SelectedVirtualMicDevice));
+        if (changed)
+        {
+            PersistAndApply(restartAudio: true, syncToPhone: false);
+        }
     }
 
     public async Task RefreshDiagnosticsAsync()
@@ -283,6 +304,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 
     private void OnRemoteControlSynced(ControlSyncMessage sync)
     {
+        if (sync.TelemetryOnly) return;
         RunOnUi(() =>
         {
             _suppressRemoteEcho = true;

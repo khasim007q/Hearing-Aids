@@ -9,10 +9,19 @@ namespace HearingAids.Windows.Services;
 
 public sealed record ConnectedUsbDevice(int DeviceId, string SerialNumber);
 
+public sealed record UsbmuxdConnectAttempt(
+    TcpClient? Client,
+    NetworkStream? Stream,
+    int ResultCode,
+    string? ErrorMessage)
+{
+    public bool Succeeded => Client is not null && Stream is not null && ResultCode == 0;
+}
+
 /// <summary>
 /// Native Apple usbmuxd TCP client (127.0.0.1:27015).
-/// Watches for USB-attached iPhones via the Listen stream and opens direct
-/// TCP_NODELAY tunnel connections to the iOS app's local NWListener port.
+/// Watches for USB-attached iPhones via the Listen stream (verifying Result=0)
+/// and opens direct TCP_NODELAY tunnel connections to the iOS app's local NWListener port.
 /// </summary>
 public sealed class UsbmuxdClient : IAsyncDisposable
 {
@@ -25,14 +34,15 @@ public sealed class UsbmuxdClient : IAsyncDisposable
     public event Action<ConnectedUsbDevice>? DeviceAttached;
     public event Action<int>? DeviceDetached;
 
-    public IReadOnlyCollection<ConnectedUsbDevice> AttachedUsbDevices => _usbDevices.Values.ToArray();
+    public IReadOnlyCollection<ConnectedUsbDevice> AttachedUsbDevices =>
+        _usbDevices.Values.OrderBy(d => d.DeviceId).ToArray();
 
     public void StartWatching()
     {
         _watcherTask ??= Task.Run(() => WatchLoopAsync(_cts.Token));
     }
 
-    public async Task<(TcpClient Client, NetworkStream Stream)?> TryConnectToDeviceAsync(
+    public async Task<UsbmuxdConnectAttempt> TryConnectToDeviceAsync(
         int deviceId,
         ushort devicePort,
         CancellationToken ct)
@@ -53,16 +63,17 @@ public sealed class UsbmuxdClient : IAsyncDisposable
             var response = await ReadUsbmuxdPacketAsync(stream, connectTimeout.Token).ConfigureAwait(false);
             if (response is UsbmuxdResult { ResultCode: 0 })
             {
-                return (tcp, stream);
+                return new UsbmuxdConnectAttempt(tcp, stream, 0, null);
             }
 
+            int code = response is UsbmuxdResult res ? res.ResultCode : -1;
             tcp.Dispose();
-            return null;
+            return new UsbmuxdConnectAttempt(null, null, code, DescribeResultCode(code));
         }
-        catch
+        catch (Exception ex)
         {
             tcp.Dispose();
-            return null;
+            return new UsbmuxdConnectAttempt(null, null, -1, ex.Message);
         }
     }
 
@@ -81,7 +92,20 @@ public sealed class UsbmuxdClient : IAsyncDisposable
                 byte[] listenPacket = UsbmuxdProtocol.BuildListenPacket(tag);
                 await stream.WriteAsync(listenPacket, ct).ConfigureAwait(false);
 
+                // Verify Listen acknowledgement (ResultCode == 0) before declaring watcher ready.
+                var ack = await ReadUsbmuxdPacketAsync(stream, ct).ConfigureAwait(false);
+                if (ack is UsbmuxdResult { ResultCode: not 0 } failedAck)
+                {
+                    StatusChanged?.Invoke($"usbmuxd Listen rejected (code {failedAck.ResultCode}) — retrying...");
+                    await Task.Delay(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+                    continue;
+                }
+
                 StatusChanged?.Invoke("Watching USB for iPhone...");
+                if (ack is UsbmuxdDeviceAttached earlyAttached && earlyAttached.IsUsb)
+                {
+                    RecordAttached(earlyAttached);
+                }
 
                 while (!ct.IsCancellationRequested)
                 {
@@ -92,9 +116,7 @@ public sealed class UsbmuxdClient : IAsyncDisposable
                     switch (msg)
                     {
                         case UsbmuxdDeviceAttached attached when attached.IsUsb:
-                            var dev = new ConnectedUsbDevice(attached.DeviceId, attached.SerialNumber);
-                            _usbDevices[attached.DeviceId] = dev;
-                            DeviceAttached?.Invoke(dev);
+                            RecordAttached(attached);
                             break;
 
                         case UsbmuxdDeviceDetached detached:
@@ -110,25 +132,43 @@ public sealed class UsbmuxdClient : IAsyncDisposable
             }
             catch
             {
-                // Clear stale devices if usbmuxd service restarts.
+                StatusChanged?.Invoke("Waiting for Apple Mobile Device Support (usbmuxd on 127.0.0.1:27015)...");
+            }
+            finally
+            {
+                // Always clear stale device list on EOF or error so dead DeviceIDs never linger.
                 foreach (var id in _usbDevices.Keys.ToArray())
                 {
                     if (_usbDevices.TryRemove(id, out _))
                         DeviceDetached?.Invoke(id);
                 }
+            }
 
-                StatusChanged?.Invoke("Waiting for Apple Mobile Device Support (usbmuxd on 127.0.0.1:27015)...");
-                try
-                {
-                    await Task.Delay(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    break;
-                }
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
             }
         }
     }
+
+    private void RecordAttached(UsbmuxdDeviceAttached attached)
+    {
+        var dev = new ConnectedUsbDevice(attached.DeviceId, attached.SerialNumber);
+        _usbDevices[attached.DeviceId] = dev;
+        DeviceAttached?.Invoke(dev);
+    }
+
+    private static string DescribeResultCode(int code) => code switch
+    {
+        0 => "OK",
+        2 => "BadDevice (device disconnected)",
+        3 => "ConnectionRefused (open Hearing Aids app on iPhone)",
+        _ => $"usbmuxd error code {code}"
+    };
 
     private static async Task<UsbmuxdMessage?> ReadUsbmuxdPacketAsync(NetworkStream stream, CancellationToken ct)
     {

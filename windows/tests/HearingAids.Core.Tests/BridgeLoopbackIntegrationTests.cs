@@ -90,4 +90,50 @@ public sealed class BridgeLoopbackIntegrationTests
         string disconnectReason = await hostDisconnectedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Contains("timeout", disconnectReason, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Fact]
+    public async Task BugI12_RapidRumbleTransitions_ArriveInStrictOrderEndingAtZero()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+        using var client = new TcpClient { NoDelay = true };
+        var acceptTask = listener.AcceptTcpClientAsync();
+        await client.ConnectAsync(IPAddress.Loopback, port);
+        using var server = await acceptTask;
+        server.NoDelay = true;
+
+        var receivedRumbles = new List<RumbleStateMessage>();
+        var doneTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var host = new BridgeProtocolSession(server.GetStream(), EndpointRole.WindowsHost);
+        await using var phone = new BridgeProtocolSession(client.GetStream(), EndpointRole.IosClient);
+
+        phone.MessageReceived += msg =>
+        {
+            if (msg is RumbleStateMessage r)
+            {
+                lock (receivedRumbles)
+                {
+                    receivedRumbles.Add(r);
+                    if (receivedRumbles.Count == 4)
+                        doneTcs.TrySetResult();
+                }
+            }
+        };
+
+        host.Start();
+        phone.Start();
+
+        await host.SendAsync(new RumbleStateMessage(255, 255, 0));
+        await host.SendAsync(new RumbleStateMessage(180, 90, 0));
+        await host.SendAsync(new RumbleStateMessage(64, 32, 0));
+        await host.SendAsync(RumbleStateMessage.Off);
+
+        await doneTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(4, receivedRumbles.Count);
+        Assert.Equal((byte)255, receivedRumbles[0].LargeMotor);
+        Assert.Equal(RumbleStateMessage.Off, receivedRumbles[^1]);
+    }
 }

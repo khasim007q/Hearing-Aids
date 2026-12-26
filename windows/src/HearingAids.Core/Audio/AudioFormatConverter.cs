@@ -14,8 +14,8 @@ public enum PcmEncoding
 /// <summary>
 /// Stateful streaming audio format converter:
 /// - Decodes WASAPI Float32 / PCM16 / PCM24 / PCM32
-/// - Downmixes mono or surround (5.1 / 7.1) to stereo
-/// - Resamples continuously with phase preservation to/from 48 kHz
+/// - Downmixes mono, quad (4ch), and surround (5.1 / 7.1) to stereo
+/// - Resamples continuously with exact cross-chunk linear interpolation to/from 48 kHz
 /// </summary>
 public sealed class AudioFormatConverter
 {
@@ -77,9 +77,20 @@ public sealed class AudioFormatConverter
                 l = ReadSample(rawInput.Slice(frameOffset, bytesPerSample), encoding);
                 r = ReadSample(rawInput.Slice(frameOffset + bytesPerSample, bytesPerSample), encoding);
             }
+            else if (sourceChannels == 4)
+            {
+                // Quadraphonic layout: FL(0), FR(1), BL(2), BR(3)
+                float fl = ReadSample(rawInput.Slice(frameOffset + 0 * bytesPerSample, bytesPerSample), encoding);
+                float fr = ReadSample(rawInput.Slice(frameOffset + 1 * bytesPerSample, bytesPerSample), encoding);
+                float bl = ReadSample(rawInput.Slice(frameOffset + 2 * bytesPerSample, bytesPerSample), encoding);
+                float br = ReadSample(rawInput.Slice(frameOffset + 3 * bytesPerSample, bytesPerSample), encoding);
+                const float norm = 0.7071f;
+                l = (fl + 0.7071f * bl) * norm;
+                r = (fr + 0.7071f * br) * norm;
+            }
             else
             {
-                // Standard Windows WAVEFORMATEXTENSIBLE order: FL, FR, FC, LFE, BL, BR, (SL, SR)
+                // Standard Windows WAVEFORMATEXTENSIBLE 5.1 / 7.1 order: FL, FR, FC, LFE, BL, BR, (SL, SR)
                 float fl = ReadSample(rawInput.Slice(frameOffset + 0 * bytesPerSample, bytesPerSample), encoding);
                 float fr = ReadSample(rawInput.Slice(frameOffset + 1 * bytesPerSample, bytesPerSample), encoding);
                 float fc = sourceChannels >= 3 ? ReadSample(rawInput.Slice(frameOffset + 2 * bytesPerSample, bytesPerSample), encoding) : 0f;
@@ -88,7 +99,6 @@ public sealed class AudioFormatConverter
                 float sl = sourceChannels >= 7 ? ReadSample(rawInput.Slice(frameOffset + 6 * bytesPerSample, bytesPerSample), encoding) : 0f;
                 float sr = sourceChannels >= 8 ? ReadSample(rawInput.Slice(frameOffset + 7 * bytesPerSample, bytesPerSample), encoding) : 0f;
 
-                // ITU-R BS.775 downmix coefficients normalized to avoid overload.
                 const float centerGain = 0.7071f;
                 const float surroundGain = 0.5f;
                 const float norm = 0.7f;
@@ -112,8 +122,12 @@ public sealed class AudioFormatConverter
         int estimatedOutFrames = (int)Math.Ceiling((srcFrames - _downPhase) / step) + 2;
         var output = new List<float>(Math.Max(estimatedOutFrames * 2, 2));
 
+        // Stop at srcFrames - 1 so every emitted sample interpolates between two real endpoints;
+        // carry fractional remainder (pos - srcFrames in [-1, step - 1)) into the next chunk
+        // where idx0 == -1 cleanly interpolates between _downPrev and stereoSrc[0].
         double pos = _downPhase;
-        while (pos < srcFrames)
+        double limit = srcFrames - 1;
+        while (pos <= limit)
         {
             int idx0 = (int)Math.Floor(pos);
             float frac = (float)(pos - idx0);
@@ -135,7 +149,6 @@ public sealed class AudioFormatConverter
             }
             else
             {
-                // Hold last sample cleanly at chunk boundary; carry exact phase into next chunk.
                 l0 = stereoSrc[(srcFrames - 1) * 2];
                 r0 = stereoSrc[(srcFrames - 1) * 2 + 1];
                 l1 = l0;
@@ -169,7 +182,8 @@ public sealed class AudioFormatConverter
         var output = new List<float>(Math.Max(estimatedOutFrames * targetChannels, targetChannels));
 
         double pos = _upPhase;
-        while (pos < srcFrames)
+        double limit = srcFrames - 1;
+        while (pos <= limit)
         {
             int idx0 = (int)Math.Floor(pos);
             float frac = (float)(pos - idx0);

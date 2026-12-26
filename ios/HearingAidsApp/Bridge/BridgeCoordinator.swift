@@ -27,14 +27,17 @@ final class BridgeCoordinator: ObservableObject {
     private let usbService = UsbListenerService()
     private let audioService = AudioEngineService()
     private let gamepadService = GamepadService()
-    private var suppressRemoteSync = false
+    private var hasStarted = false
 
     init() {
         wireCallbacks()
     }
 
     func start() {
-        audioService.start(micMode: micMode, micMuted: micMuted)
+        guard !hasStarted else { return }
+        hasStarted = true
+        // Do NOT start AVAudioEngine on standby (prevents orange mic dot & Audio Sharing lock before PC connects — fixes I7).
+        audioService.refreshRouteTelemetry()
         gamepadService.start()
         usbService.start()
         updateIdleTimer()
@@ -44,17 +47,34 @@ final class BridgeCoordinator: ObservableObject {
         guard micMode != mode else { return }
         micMode = mode
         audioService.updatePolicy(micMode: micMode, micMuted: micMuted)
-        if !suppressRemoteSync { sendControlSync() }
+        if isConnected { sendControlSync(telemetryOnly: false) }
     }
 
     func toggleMicMute() {
         micMuted.toggle()
         audioService.updatePolicy(micMode: micMode, micMuted: micMuted)
-        if !suppressRemoteSync { sendControlSync() }
+        if isConnected { sendControlSync(telemetryOnly: false) }
     }
 
-    func onSliderChanged() {
-        if !suppressRemoteSync { sendControlSync() }
+    func setGameGainFromUser(_ value: Double) {
+        let clamped = min(max(round(value), 0), 100)
+        guard gameGain != clamped else { return }
+        gameGain = clamped
+        if isConnected { sendControlSync(telemetryOnly: false) }
+    }
+
+    func setChatGainFromUser(_ value: Double) {
+        let clamped = min(max(round(value), 0), 100)
+        guard chatGain != clamped else { return }
+        chatGain = clamped
+        if isConnected { sendControlSync(telemetryOnly: false) }
+    }
+
+    func setMasterGainFromUser(_ value: Double) {
+        let clamped = min(max(round(value), 0), 100)
+        guard masterGain != clamped else { return }
+        masterGain = clamped
+        if isConnected { sendControlSync(telemetryOnly: false) }
     }
 
     func setGamingMode(_ enabled: Bool) {
@@ -68,10 +88,14 @@ final class BridgeCoordinator: ObservableObject {
                 guard let self else { return }
                 self.isConnected = connected
                 self.connectionStatus = status
+                self.gamepadService.setUsbConnected(connected)
                 self.updateIdleTimer()
                 if connected {
-                    self.sendControlSync()
+                    self.audioService.start(micMode: self.micMode, micMuted: self.micMuted)
+                    // Send telemetryOnly on connect so iOS never clobbers Windows' persisted settings.json (fixes C5).
+                    self.sendControlSync(telemetryOnly: true)
                 } else {
+                    self.audioService.stop()
                     self.gamepadService.stopRumble()
                     self.rumbleSummary = "Idle"
                 }
@@ -81,6 +105,15 @@ final class BridgeCoordinator: ObservableObject {
         usbService.onMessageReceived = { [weak self] message in
             guard let self else { return }
             switch message {
+            case .hello(let hello):
+                if hello.sampleRate != ProtocolConstants.defaultSampleRate ||
+                    hello.downChannels != ProtocolConstants.defaultDownChannels ||
+                    hello.bitsPerSample != ProtocolConstants.defaultBitsPerSample {
+                    Task { @MainActor [weak self] in
+                        self?.statusHint = "Warning: PC audio format mismatch (\(hello.sampleRate) Hz / \(hello.downChannels) ch)."
+                    }
+                }
+
             case .audioDown(let pcm):
                 self.audioService.enqueueDownlinkPcm(pcm)
 
@@ -93,19 +126,19 @@ final class BridgeCoordinator: ObservableObject {
                 }
 
             case .controlSync(let sync):
+                guard !sync.telemetryOnly else { return }
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    self.suppressRemoteSync = true
+                    // Direct @Published updates without .onChange feedback triggers (fixes C5).
                     self.micMode = sync.micMode
                     self.micMuted = sync.micMuted
                     self.gameGain = Double(sync.gameGain)
                     self.chatGain = Double(sync.chatGain)
                     self.masterGain = Double(sync.masterGain)
-                    self.suppressRemoteSync = false
                     self.audioService.updatePolicy(micMode: sync.micMode, micMuted: sync.micMuted)
                 }
 
-            case .hello, .heartbeat, .audioUp, .gamepadState:
+            case .heartbeat, .audioUp, .gamepadState:
                 break
             }
         }
@@ -124,7 +157,7 @@ final class BridgeCoordinator: ObservableObject {
                 self.statusHint = update.statusHint
                 self.hfpMonoWarning = update.hfpMonoWarning
                 if self.isConnected {
-                    self.sendControlSync()
+                    self.sendControlSync(telemetryOnly: true)
                 }
             }
         }
@@ -134,7 +167,7 @@ final class BridgeCoordinator: ObservableObject {
                 guard let self else { return }
                 self.controllerName = name
                 if self.isConnected {
-                    self.sendControlSync()
+                    self.sendControlSync(telemetryOnly: true)
                 }
             }
         }
@@ -144,7 +177,7 @@ final class BridgeCoordinator: ObservableObject {
         }
     }
 
-    private func sendControlSync() {
+    private func sendControlSync(telemetryOnly: Bool) {
         let payload = ControlSyncPayload(
             micMode: micMode,
             gameGain: UInt8(min(max(Int(round(gameGain)), 0), 100)),
@@ -155,7 +188,8 @@ final class BridgeCoordinator: ObservableObject {
             sessionCategory: sessionCategory,
             bluetoothProfile: bluetoothProfile,
             routeName: routeName,
-            controllerName: controllerName
+            controllerName: controllerName,
+            telemetryOnly: telemetryOnly
         )
         usbService.send(.controlSync(payload))
     }

@@ -6,6 +6,8 @@ namespace HearingAids.Core.Protocol;
 
 public static class FrameCodec
 {
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
     public static byte[] Encode(BridgeMessage message, uint sequence)
     {
         byte[] payload = EncodePayload(message);
@@ -47,12 +49,12 @@ public static class FrameCodec
                 return buf;
             }
             case AudioDownMessage ad:
-                if (ad.PcmBytes.Length % 4 != 0)
-                    throw new ArgumentException("AudioDown PCM length must be a multiple of 4 bytes (stereo 16-bit).", nameof(message));
+                if (ad.PcmBytes.Length == 0 || ad.PcmBytes.Length % 4 != 0)
+                    throw new ArgumentException("AudioDown PCM length must be a positive multiple of 4 bytes (stereo 16-bit).", nameof(message));
                 return ad.PcmBytes;
             case AudioUpMessage au:
-                if (au.PcmBytes.Length % 2 != 0)
-                    throw new ArgumentException("AudioUp PCM length must be a multiple of 2 bytes (mono 16-bit).", nameof(message));
+                if (au.PcmBytes.Length == 0 || au.PcmBytes.Length % 2 != 0)
+                    throw new ArgumentException("AudioUp PCM length must be a positive multiple of 2 bytes (mono 16-bit).", nameof(message));
                 return au.PcmBytes;
             case GamepadStateMessage gp:
             {
@@ -86,6 +88,7 @@ public static class FrameCodec
                 byte flags = 0;
                 if (cs.MicMuted) flags |= 0x01;
                 if (cs.AudioSharingLikelyActive) flags |= 0x02;
+                if (cs.TelemetryOnly) flags |= 0x04;
                 buf[4] = flags;
                 buf[5] = (byte)cs.SessionCategory;
                 buf[6] = (byte)cs.BluetoothProfile;
@@ -124,12 +127,12 @@ public static class FrameCodec
                 return true;
 
             case BridgeMessageType.AudioDown:
-                if (payload.Length % 4 != 0) return false;
+                if (payload.Length == 0 || payload.Length % 4 != 0) return false;
                 message = new AudioDownMessage(payload.ToArray());
                 return true;
 
             case BridgeMessageType.AudioUp:
-                if (payload.Length % 2 != 0) return false;
+                if (payload.Length == 0 || payload.Length % 2 != 0) return false;
                 message = new AudioUpMessage(payload.ToArray());
                 return true;
 
@@ -163,8 +166,18 @@ public static class FrameCodec
                 if (routeLen > ProtocolConstants.MaxStringUtf8Bytes || ctrlLen > ProtocolConstants.MaxStringUtf8Bytes) return false;
                 if (payload.Length != 9 + routeLen + ctrlLen) return false;
 
-                string route = Encoding.UTF8.GetString(payload.Slice(9, routeLen));
-                string ctrl = Encoding.UTF8.GetString(payload.Slice(9 + routeLen, ctrlLen));
+                string route;
+                string ctrl;
+                try
+                {
+                    route = StrictUtf8.GetString(payload.Slice(9, routeLen));
+                    ctrl = StrictUtf8.GetString(payload.Slice(9 + routeLen, ctrlLen));
+                }
+                catch (DecoderFallbackException)
+                {
+                    return false;
+                }
+
                 message = new ControlSyncMessage(
                     (MicMode)payload[0],
                     Math.Clamp(payload[1], (byte)0, (byte)100),
@@ -175,7 +188,8 @@ public static class FrameCodec
                     (AudioSessionCategoryState)payload[5],
                     (BluetoothProfileState)payload[6],
                     route,
-                    ctrl);
+                    ctrl,
+                    TelemetryOnly: (payload[4] & 0x04) != 0);
                 return true;
 
             default:
@@ -246,7 +260,6 @@ public sealed class FrameDecoder
             int magicIdx = span.IndexOf(ProtocolConstants.Magic);
             if (magicIdx < 0)
             {
-                // Keep at most the last 3 bytes in case they are a partial "HAI" prefix of the next chunk.
                 int drop = Math.Max(0, span.Length - 3);
                 _readOffset += drop;
                 DroppedCorruptBytes += drop;
@@ -271,7 +284,6 @@ public sealed class FrameDecoder
 
             if (!IsHeaderPlausible(version, rawType, payloadLength))
             {
-                // Skip first byte of fake magic and resync.
                 _readOffset += 1;
                 DroppedCorruptBytes += 1;
                 continue;
@@ -311,8 +323,8 @@ public sealed class FrameDecoder
         {
             BridgeMessageType.Hello => payloadLength == 12,
             BridgeMessageType.Heartbeat => payloadLength == 8,
-            BridgeMessageType.AudioDown => payloadLength % 4 == 0,
-            BridgeMessageType.AudioUp => payloadLength % 2 == 0,
+            BridgeMessageType.AudioDown => payloadLength > 0 && payloadLength % 4 == 0,
+            BridgeMessageType.AudioUp => payloadLength > 0 && payloadLength % 2 == 0,
             BridgeMessageType.GamepadState => payloadLength == 12,
             BridgeMessageType.RumbleState => payloadLength == 4,
             BridgeMessageType.ControlSync => payloadLength >= 9 && payloadLength <= 9 + (ProtocolConstants.MaxStringUtf8Bytes * 2),

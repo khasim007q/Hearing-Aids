@@ -51,4 +51,32 @@ final class RingBufferTests: XCTestCase {
         XCTAssertEqual(ring.bufferedFrames, 4)
         XCTAssertEqual(ring.driftInsertCount, 1)
     }
+
+    func testRealtimeDirectFloatReadAndFastStallRecovery() {
+        let ring = PcmRingBuffer(capacityFrames: 9600, channels: 2, targetFrames: 960, lowWatermarkFrames: 480, highWatermarkFrames: 1680)
+        // Write 5000 stereo frames via raw Data ingest (simulating USB stall burst > 2x highWatermark)
+        var rawBytes = Data(capacity: 5000 * 4)
+        for i in 0..<5000 {
+            var l = Int16(16384).littleEndian
+            var r = Int16(-16384).littleEndian
+            withUnsafeBytes(of: &l) { rawBytes.append(contentsOf: $0) }
+            withUnsafeBytes(of: &r) { rawBytes.append(contentsOf: $0) }
+            _ = i
+        }
+        ring.write(pcmData: rawBytes)
+
+        var left = [Float](repeating: 0, count: 512)
+        var right = [Float](repeating: 0, count: 512)
+        let ok = left.withUnsafeMutableBufferPointer { lBuf in
+            right.withUnsafeMutableBufferPointer { rBuf in
+                ring.readRealtimeFloat(left: lBuf.baseAddress!, right: rBuf.baseAddress!, frameCount: 512)
+            }
+        }
+
+        XCTAssertTrue(ok)
+        XCTAssertEqual(left[0], 0.5, accuracy: 0.001)
+        XCTAssertEqual(right[0], -0.5, accuracy: 0.001)
+        XCTAssertLessThanOrEqual(ring.bufferedFrames, 1680)
+        XCTAssertGreaterThan(ring.driftDropCount, 100)
+    }
 }

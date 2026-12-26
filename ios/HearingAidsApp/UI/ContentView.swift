@@ -130,9 +130,18 @@ struct ContentView: View {
                 .font(.caption.bold())
                 .foregroundStyle(.blue)
 
-            sliderRow(title: "Game / Main", value: $coordinator.gameGain)
-            sliderRow(title: "Discord / Chat", value: $coordinator.chatGain)
-            sliderRow(title: "Master", value: $coordinator.masterGain)
+            sliderRow(
+                title: "Game / Main",
+                value: Binding(get: { coordinator.gameGain }, set: { coordinator.setGameGainFromUser($0) })
+            )
+            sliderRow(
+                title: "Discord / Chat",
+                value: Binding(get: { coordinator.chatGain }, set: { coordinator.setChatGainFromUser($0) })
+            )
+            sliderRow(
+                title: "Master",
+                value: Binding(get: { coordinator.masterGain }, set: { coordinator.setMasterGainFromUser($0) })
+            )
         }
         .padding()
         .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 14))
@@ -147,14 +156,7 @@ struct ContentView: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
-            Slider(value: value, in: 0...100, step: 1) { editing in
-                if !editing {
-                    coordinator.onSliderChanged()
-                }
-            }
-            .onChange(of: value.wrappedValue) { _ in
-                coordinator.onSliderChanged()
-            }
+            Slider(value: value, in: 0...100, step: 1)
         }
     }
 }

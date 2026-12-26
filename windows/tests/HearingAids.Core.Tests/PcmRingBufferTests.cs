@@ -114,4 +114,19 @@ public sealed class PcmRingBufferTests
         // Most recent sample (100) must be at the end
         Assert.Equal((short)100, latest[^1]);
     }
+
+    [Fact]
+    public void BugI10_LargeLatencySpike_FastRecoversTowardTargetInsteadOfDroppingOneFramePerCallback()
+    {
+        // Capacity 9600 (200ms), target 960 (20ms), low 480, high 1680 (35ms).
+        // If a USB stall dumps 5000 frames (> 2 * highWatermark = 3360), fast-trim should snap latency near target.
+        var ring = new PcmRingBuffer(capacityFrames: 9600, channels: 2, targetFrames: 960, lowWatermarkFrames: 480, highWatermarkFrames: 1680);
+        ring.Write(new short[5000 * 2]);
+
+        var outChunk = new short[512 * 2];
+        ring.Read(outChunk);
+
+        Assert.True(ring.BufferedFrames <= 1680, $"Expected fast recovery <= 1680 frames, got {ring.BufferedFrames}");
+        Assert.True(ring.DriftDropCount > 100);
+    }
 }

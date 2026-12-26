@@ -117,7 +117,7 @@ public static class UsbmuxdProtocol
                 int devId = entries.TryGetValue("DeviceID", out var idEl) && int.TryParse(idEl.Value, out var parsedId)
                     ? parsedId
                     : 0;
-                string connType = "USB";
+                string connType = string.Empty;
                 string serial = string.Empty;
                 int productId = 0;
 

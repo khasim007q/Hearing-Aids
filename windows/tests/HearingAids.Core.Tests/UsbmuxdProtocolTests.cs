@@ -100,4 +100,25 @@ public sealed class UsbmuxdProtocolTests
         var res = Assert.IsType<UsbmuxdResult>(UsbmuxdProtocol.ParsePlistPayload(resultPlist));
         Assert.Equal(3, res.ResultCode); // ConnectionRefused
     }
+
+    [Fact]
+    public void BugM5_ParseAttached_MissingConnectionType_IsNotTreatedAsUsb()
+    {
+        const string missingConnTypePlist = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <plist version="1.0">
+            <dict>
+                <key>DeviceID</key><integer>55</integer>
+                <key>MessageType</key><string>Attached</string>
+                <key>Properties</key>
+                <dict>
+                    <key>SerialNumber</key><string>UNKNOWN-CONN</string>
+                </dict>
+            </dict>
+            </plist>
+            """;
+
+        var dev = Assert.IsType<UsbmuxdDeviceAttached>(UsbmuxdProtocol.ParsePlistPayload(missingConnTypePlist));
+        Assert.False(dev.IsUsb);
+    }
 }

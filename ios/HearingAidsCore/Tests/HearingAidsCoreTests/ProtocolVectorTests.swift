@@ -160,4 +160,32 @@ final class ProtocolVectorTests: XCTestCase {
             XCTFail("Expected controlSync")
         }
     }
+
+    func testTelemetryOnlyFlagAndZeroLengthAudioRejection() throws {
+        let emptyAudio = Data([0x48, 0x41, 0x49, 0x44, 0x01, 0x03, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00])
+        let telemetryMsg = BridgeMessage.controlSync(ControlSyncPayload(
+            micMode: .iPhoneMic, gameGain: 100, chatGain: 100, masterGain: 100,
+            micMuted: false, audioSharingLikelyActive: true,
+            sessionCategory: .playback, bluetoothProfile: .audioSharing,
+            routeName: "AirPods Pro 2 + Beats Studio3", controllerName: "Xbox 1708",
+            telemetryOnly: true
+        ))
+        let encoded = FrameCodec.encode(telemetryMsg, sequence: 77)
+
+        var stream = Data()
+        stream.append(emptyAudio)
+        stream.append(encoded)
+
+        let decoder = FrameDecoder()
+        decoder.append(stream)
+        let frame = try XCTUnwrap(decoder.nextFrame())
+        XCTAssertEqual(frame.sequence, 77)
+        XCTAssertGreaterThanOrEqual(decoder.droppedCorruptBytes, emptyAudio.count)
+        if case .controlSync(let cs) = frame.message {
+            XCTAssertTrue(cs.telemetryOnly)
+            XCTAssertEqual(cs.routeName, "AirPods Pro 2 + Beats Studio3")
+        } else {
+            XCTFail("Expected controlSync")
+        }
+    }
 }

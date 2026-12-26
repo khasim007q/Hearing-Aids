@@ -15,7 +15,7 @@ public sealed record AudioDeviceOption(string Id, string FriendlyName, bool IsVi
 /// <summary>
 /// Manages Windows WASAPI loopback captures (Main/Game + optional Chat/Discord),
 /// steady 5 ms ChatMix PCM packet generation, and WASAPI render output into the
-/// configured Virtual Mic cable for Discord/apps.
+/// configured Virtual Mic cable using zero-drop StreamingMicResampler.
 /// </summary>
 public sealed class WasapiAudioHost : IDisposable
 {
@@ -33,15 +33,21 @@ public sealed class WasapiAudioHost : IDisposable
         channels: 1,
         targetFrames: 960,        // 20 ms nominal
         lowWatermarkFrames: 480,  // 10 ms
-        highWatermarkFrames: 1680 // 35 ms
+        highWatermarkFrames: 1920 // 40 ms
     );
 
     private readonly object _lifecycleGate = new();
+    private MMDevice? _mainDevice;
+    private MMDevice? _chatDevice;
+    private MMDevice? _virtualMicDevice;
     private WasapiLoopbackCapture? _mainCapture;
     private WasapiLoopbackCapture? _chatCapture;
     private WasapiOut? _virtualMicRender;
     private CancellationTokenSource? _clockCts;
     private Thread? _clockThread;
+    private string? _activeMainId;
+    private string? _activeChatId;
+    private string? _activeMicId;
     private bool _running;
 
     public event Action<byte[]>? DownlinkFrameReady;
@@ -97,6 +103,10 @@ public sealed class WasapiAudioHost : IDisposable
         lock (_lifecycleGate)
         {
             StopLocked();
+            _activeMainId = mainDeviceId;
+            _activeChatId = chatDeviceId;
+            _activeMicId = virtualMicDeviceId;
+
             _mixer.Clear();
             _mainConverter.Reset();
             _chatConverter.Reset();
@@ -109,11 +119,12 @@ public sealed class WasapiAudioHost : IDisposable
             {
                 try
                 {
-                    var mainDev = enumerator.GetDevice(mainDeviceId);
-                    _mainCapture = StartLoopback(mainDev, _mainConverter, isMain: true);
+                    _mainDevice = enumerator.GetDevice(mainDeviceId);
+                    _mainCapture = StartLoopback(_mainDevice, _mainConverter, isMain: true);
                 }
                 catch (Exception ex)
                 {
+                    SafeDisposeDevice(ref _mainDevice);
                     WarningRaised?.Invoke($"Main/Game capture failed: {ex.Message}");
                 }
             }
@@ -124,11 +135,12 @@ public sealed class WasapiAudioHost : IDisposable
             {
                 try
                 {
-                    var chatDev = enumerator.GetDevice(chatDeviceId);
-                    _chatCapture = StartLoopback(chatDev, _chatConverter, isMain: false);
+                    _chatDevice = enumerator.GetDevice(chatDeviceId);
+                    _chatCapture = StartLoopback(_chatDevice, _chatConverter, isMain: false);
                 }
                 catch (Exception ex)
                 {
+                    SafeDisposeDevice(ref _chatDevice);
                     WarningRaised?.Invoke($"Chat/Discord capture failed: {ex.Message}");
                 }
             }
@@ -138,15 +150,16 @@ public sealed class WasapiAudioHost : IDisposable
             {
                 try
                 {
-                    var micDev = enumerator.GetDevice(virtualMicDeviceId);
-                    var mixFormat = micDev.AudioClient.MixFormat;
-                    var provider = new RingBufferWaveProvider(_micRingBuffer, mixFormat.SampleRate, mixFormat.Channels);
-                    _virtualMicRender = new WasapiOut(micDev, AudioClientShareMode.Shared, useEventSync: true, latency: 20);
+                    _virtualMicDevice = enumerator.GetDevice(virtualMicDeviceId);
+                    var mixFormat = _virtualMicDevice.AudioClient.MixFormat;
+                    var provider = new RingBufferWaveProvider(_micRingBuffer, mixFormat);
+                    _virtualMicRender = new WasapiOut(_virtualMicDevice, AudioClientShareMode.Shared, useEventSync: true, latency: 20);
                     _virtualMicRender.Init(provider);
                     _virtualMicRender.Play();
                 }
                 catch (Exception ex)
                 {
+                    SafeDisposeDevice(ref _virtualMicDevice);
                     WarningRaised?.Invoke($"Virtual Mic output failed: {ex.Message}");
                 }
             }
@@ -205,11 +218,33 @@ public sealed class WasapiAudioHost : IDisposable
         capture.RecordingStopped += (_, args) =>
         {
             if (args.Exception is not null)
-                WarningRaised?.Invoke($"{(isMain ? "Main" : "Chat")} loopback stopped: {args.Exception.Message}");
+            {
+                WarningRaised?.Invoke($"{(isMain ? "Main" : "Chat")} loopback interrupted ({args.Exception.Message}) — attempting recovery.");
+                ScheduleCaptureRecovery();
+            }
         };
 
         capture.StartRecording();
         return capture;
+    }
+
+    private void ScheduleCaptureRecovery()
+    {
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(500).ConfigureAwait(false);
+            string? mainId;
+            string? chatId;
+            string? micId;
+            lock (_lifecycleGate)
+            {
+                if (!_running) return;
+                mainId = _activeMainId;
+                chatId = _activeChatId;
+                micId = _activeMicId;
+            }
+            Start(mainId, chatId, micId);
+        });
     }
 
     private void RunSteadyClockLoop(CancellationToken ct)
@@ -235,7 +270,6 @@ public sealed class WasapiAudioHost : IDisposable
                     continue;
                 }
 
-                // Prevent runaway catch-up bursts after OS sleep/hibernate.
                 if (now - nextTick > ticksPerFrame * 10)
                     nextTick = now;
 
@@ -260,7 +294,6 @@ public sealed class WasapiAudioHost : IDisposable
 
         if (wf is WaveFormatExtensible ext)
         {
-            // KSDATAFORMAT_SUBTYPE_IEEE_FLOAT = {00000003-0000-0010-8000-00aa00389b71}
             if (ext.SubFormat == new Guid("00000003-0000-0010-8000-00aa00389b71"))
                 return PcmEncoding.IeeeFloat32;
         }
@@ -295,6 +328,10 @@ public sealed class WasapiAudioHost : IDisposable
             try { _virtualMicRender.Dispose(); } catch { }
             _virtualMicRender = null;
         }
+
+        SafeDisposeDevice(ref _mainDevice);
+        SafeDisposeDevice(ref _chatDevice);
+        SafeDisposeDevice(ref _virtualMicDevice);
     }
 
     private static void SafeDisposeCapture(ref WasapiLoopbackCapture? capture)
@@ -305,6 +342,13 @@ public sealed class WasapiAudioHost : IDisposable
         capture = null;
     }
 
+    private static void SafeDisposeDevice(ref MMDevice? device)
+    {
+        if (device is null) return;
+        try { device.Dispose(); } catch { }
+        device = null;
+    }
+
     public bool IsRunning
     {
         get { lock (_lifecycleGate) return _running; }
@@ -312,19 +356,24 @@ public sealed class WasapiAudioHost : IDisposable
 
     public void Dispose() => Stop();
 
+    /// <summary>
+    /// Zero-drop, allocation-free pull provider backed by StreamingMicResampler.
+    /// Matches the virtual cable's native WASAPI mix format (including 44.1/48/96 kHz & multi-channel).
+    /// </summary>
     private sealed class RingBufferWaveProvider : IWaveProvider
     {
-        private readonly PcmRingBuffer _ring;
-        private readonly AudioFormatConverter _converter = new();
-        private readonly int _targetRate;
+        private readonly StreamingMicResampler _resampler;
         private readonly int _targetChannels;
+        private float[] _floatScratch = new float[2048];
 
-        public RingBufferWaveProvider(PcmRingBuffer ring, int targetRate, int targetChannels)
+        public RingBufferWaveProvider(PcmRingBuffer ring, WaveFormat mixFormat)
         {
-            _ring = ring;
-            _targetRate = targetRate;
-            _targetChannels = targetChannels;
-            WaveFormat = WaveFormat.CreateIeeeFloatWaveFormat(targetRate, targetChannels);
+            _targetChannels = Math.Max(1, mixFormat.Channels);
+            _resampler = new StreamingMicResampler(ring, mixFormat.SampleRate, _targetChannels);
+            // Use standard IEEE float matching the endpoint's sample rate & channel count (2ch or exact mixFormat).
+            WaveFormat = mixFormat.Encoding == WaveFormatEncoding.Extensible && mixFormat.Channels > 2
+                ? mixFormat
+                : WaveFormat.CreateIeeeFloatWaveFormat(mixFormat.SampleRate, _targetChannels);
         }
 
         public WaveFormat WaveFormat { get; }
@@ -335,19 +384,14 @@ public sealed class WasapiAudioHost : IDisposable
             int requestedOutFrames = count / bytesPerFrame;
             if (requestedOutFrames <= 0) return 0;
 
-            int srcSamplesNeeded = Math.Max(1, (int)Math.Ceiling(requestedOutFrames * (double)ProtocolConstants.DefaultSampleRate / _targetRate));
-            var mono48k = new short[srcSamplesNeeded];
-            _ring.Read(mono48k);
+            int totalFloats = requestedOutFrames * _targetChannels;
+            if (_floatScratch.Length < totalFloats)
+                _floatScratch = new float[Math.Max(totalFloats, _floatScratch.Length * 2)];
 
-            float[] resampled = _converter.ConvertMono48kInt16ToInterleavedFloat(mono48k, _targetRate, _targetChannels);
-            int floatCount = Math.Min(resampled.Length, requestedOutFrames * _targetChannels);
-            int byteCount = floatCount * sizeof(float);
-            Buffer.BlockCopy(resampled, 0, buffer, offset, byteCount);
-
-            if (byteCount < requestedOutFrames * bytesPerFrame)
-                Array.Clear(buffer, offset + byteCount, requestedOutFrames * bytesPerFrame - byteCount);
-
-            return requestedOutFrames * bytesPerFrame;
+            _resampler.ReadInterleavedFloat(_floatScratch.AsSpan(0, totalFloats));
+            int byteCount = totalFloats * sizeof(float);
+            Buffer.BlockCopy(_floatScratch, 0, buffer, offset, byteCount);
+            return byteCount;
         }
     }
 }

@@ -193,4 +193,46 @@ public sealed class ProtocolCodecTests
         Assert.IsType<HeartbeatMessage>(frame.Message);
         Assert.True(decoder.DroppedCorruptBytes > 0);
     }
+
+    [Fact]
+    public void BugM2_Decoder_RejectsInvalidUtf8AndZeroLengthAudioFrames()
+    {
+        // Zero-length AudioDown frame (must be rejected so empty frames cannot spoof liveness)
+        var emptyAudio = new byte[] { 0x48, 0x41, 0x49, 0x44, 0x01, 0x03, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00 };
+
+        // ControlSync with invalid UTF-8 byte 0xFF in routeName (length 1)
+        var badUtf8Control = new byte[]
+        {
+            0x48, 0x41, 0x49, 0x44, 0x01, 0x07, 0x0A, 0x00, 0x02, 0x00, 0x00, 0x00,
+            0x01, 0x50, 0x50, 0x50, 0x00, 0x01, 0x01, 0x01, 0x00, 0xFF
+        };
+
+        var valid = FrameCodec.Encode(new HeartbeatMessage(777), 3);
+        var decoder = new FrameDecoder();
+        decoder.Append(emptyAudio.Concat(badUtf8Control).Concat(valid).ToArray());
+
+        Assert.True(decoder.TryReadFrame(out var frame));
+        Assert.Equal(3u, frame.Sequence);
+        Assert.IsType<HeartbeatMessage>(frame.Message);
+        Assert.True(decoder.DroppedCorruptBytes >= emptyAudio.Length + badUtf8Control.Length);
+    }
+
+    [Fact]
+    public void BugC5_ControlSync_TelemetryOnlyFlagRoundTripsWithoutBreakingGoldenVectors()
+    {
+        var telemetryOnly = new ControlSyncMessage(
+            MicMode.IPhoneMic, 100, 100, 100, false, true,
+            AudioSessionCategoryState.Playback, BluetoothProfileState.AudioSharing,
+            "AirPods Pro 2 + Beats Studio3", "Xbox 1708",
+            TelemetryOnly: true);
+
+        var bytes = FrameCodec.Encode(telemetryOnly, 12);
+        var decoder = new FrameDecoder();
+        decoder.Append(bytes);
+
+        Assert.True(decoder.TryReadFrame(out var frame));
+        var decoded = Assert.IsType<ControlSyncMessage>(frame.Message);
+        Assert.True(decoded.TelemetryOnly);
+        Assert.Equal("AirPods Pro 2 + Beats Studio3", decoded.RouteName);
+    }
 }

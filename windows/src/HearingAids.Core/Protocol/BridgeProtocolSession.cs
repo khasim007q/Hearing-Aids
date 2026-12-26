@@ -4,7 +4,8 @@ namespace HearingAids.Core.Protocol;
 
 /// <summary>
 /// Multiplexed TCP_NODELAY framed session managing HELLO handshake,
-/// thread-safe packet transmission, 500 ms heartbeats, and 1.5 s liveness watchdog.
+/// strictly ordered thread-safe packet transmission, 500 ms heartbeats,
+/// and 1.5 s liveness watchdog.
 /// </summary>
 public sealed class BridgeProtocolSession : IAsyncDisposable
 {
@@ -15,7 +16,7 @@ public sealed class BridgeProtocolSession : IAsyncDisposable
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly CancellationTokenSource _cts = new();
 
-    private long _sequence;
+    private uint _sequence;
     private long _lastReceiveTimestamp = Stopwatch.GetTimestamp();
     private int _disconnectedFired;
     private int _started;
@@ -57,16 +58,16 @@ public sealed class BridgeProtocolSession : IAsyncDisposable
     {
         if (Volatile.Read(ref _disconnectedFired) != 0) return false;
 
-        uint seq = unchecked((uint)Interlocked.Increment(ref _sequence));
-        byte[] encoded = FrameCodec.Encode(message, seq);
-
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token, cancellationToken);
         try
         {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token, cancellationToken);
             await _writeLock.WaitAsync(linked.Token).ConfigureAwait(false);
             try
             {
                 if (Volatile.Read(ref _disconnectedFired) != 0) return false;
+                // Assign sequence inside _writeLock so wire sequence order strictly matches send order.
+                uint seq = unchecked(++_sequence);
+                byte[] encoded = FrameCodec.Encode(message, seq);
                 await _stream.WriteAsync(encoded, linked.Token).ConfigureAwait(false);
                 return true;
             }
@@ -76,6 +77,10 @@ public sealed class BridgeProtocolSession : IAsyncDisposable
             }
         }
         catch (OperationCanceledException)
+        {
+            return false;
+        }
+        catch (ObjectDisposedException)
         {
             return false;
         }
@@ -175,6 +180,15 @@ public sealed class BridgeProtocolSession : IAsyncDisposable
         {
             try { await _heartbeatTask.ConfigureAwait(false); } catch { }
         }
+
+        // Wait briefly for any in-flight writer before disposing _writeLock.
+        try
+        {
+            if (await _writeLock.WaitAsync(250).ConfigureAwait(false))
+                _writeLock.Release();
+        }
+        catch { }
+
         _writeLock.Dispose();
         _cts.Dispose();
     }
