@@ -1,0 +1,90 @@
+name: Build & Test (Windows + iOS IPA)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  windows-build-and-test:
+    name: Windows (.NET 8 Build, Test & Release Zip)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Build Windows solution (Release)
+        run: dotnet build windows/HearingAids.sln -c Release
+
+      - name: Run C# xUnit tests (including golden protocol vectors & TCP loopback)
+        run: dotnet test windows/HearingAids.sln -c Release --no-build --verbosity normal
+
+      - name: Publish Windows self-contained x64 binary
+        run: >
+          dotnet publish windows/src/HearingAids.Windows/HearingAids.Windows.csproj
+          -c Release
+          -r win-x64
+          --self-contained true
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -o publish/HearingAids-Windows-x64
+
+      - name: Upload Windows Release Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HearingAids-Windows-x64
+          path: publish/HearingAids-Windows-x64/
+
+  ios-test-and-ipa:
+    name: iOS (Swift XCTests + Unsigned IPA)
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run HearingAidsCore Swift XCTests (cross-platform protocol vectors, ring buffer, Decision 1A, gamepad)
+        working-directory: ios/HearingAidsCore
+        run: swift test --verbose
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build unsigned iOS Release .app (zero paid entitlements)
+        working-directory: ios
+        run: >
+          xcodebuild
+          -project HearingAids.xcodeproj
+          -scheme HearingAids
+          -sdk iphoneos
+          -configuration Release
+          CODE_SIGNING_ALLOWED=NO
+          CODE_SIGNING_REQUIRED=NO
+          CODE_SIGN_IDENTITY=""
+          SYMROOT="$PWD/build"
+          build
+
+      - name: Package unsigned .ipa for AltStore / SideStore / Sideloadly
+        working-directory: ios
+        run: |
+          mkdir -p dist/Payload
+          cp -R build/Release-iphoneos/HearingAids.app dist/Payload/HearingAids.app
+          cd dist
+          zip -r -y ../HearingAids-unsigned.ipa Payload
+          ls -lh ../HearingAids-unsigned.ipa
+
+      - name: Upload Unsigned iOS IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HearingAids-iOS-unsigned-ipa
+          path: ios/HearingAids-unsigned.ipa
