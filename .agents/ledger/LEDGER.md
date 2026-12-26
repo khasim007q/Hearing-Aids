@@ -2,36 +2,33 @@
 
 ## 1. Project Snapshot
 - **Workspace:** `C:\Users\HI\Downloads\Projects\Hearing Aids`
-- **GitHub Remote:** `https://github.com/khasim007q/Hearing-Aids.git` (`main` branch; user connected GitHub account via plugin; push via `git remote add origin https://github.com/khasim007q/Hearing-Aids.git && git branch -M main && git push -u origin main` once ready)
-- **Git / Worktree:** Not initialized yet (greenfield — awaiting user approval of finalized design spec)
-- **Last Updated:** 2026-12-26
-- **Origin Conversation:** [Android Phone As Bluetooth Dongle](conversation://b0d02035-57aa-4c2f-840a-b5681e315e54)
+- **GitHub Remote:** `https://github.com/khasim007q/Hearing-Aids.git` (`main` branch, HEAD `5182301`)
+- **CI / Artifacts:** Run `51999613691` — **PASS** (`HearingAids-Windows-x64` + `HearingAids-iOS-unsigned-ipa`)
+- **Last Updated:** 2026-12-27
+- **Spec & Plan:** `docs/superpowers/specs/2026-12-26-iphone-pc-bridge-design.md`, `docs/superpowers/plans/2026-12-27-iphone-pc-bridge.md`
 
 ## 2. Current State & Verified Capabilities
-- **Stage:** `brainstorming` — full design specification updated with builder-check answers and ready for user approval at `docs/superpowers/specs/2026-12-26-iphone-pc-bridge-design.md`.
-- **Builder Check:** Completed and both open decisions resolved by user (`1A`, `2A`, GitHub repo confirmed).
-- **Code / Build:** No product code scaffolded yet (gated on user approval of the written design doc per `brainstorming` skill).
+- **Windows Host (`windows/`):** `.NET 8` (`net8.0` Core + `net8.0-windows10.0.19041.0` WPF app, `TreatWarningsAsErrors=true`), Release build **0 warnings / 0 errors**, **42/42 xUnit tests passing** locally and on `windows-latest` CI.
+  - Native `usbmuxd` TCP client (`127.0.0.1:27015` → iPhone `49420`, big-endian `htons` port, multi-device iteration, instant detach).
+  - WASAPI loopback capture (Main/Game + optional Chat/Discord), `AudioFormatConverter` (Float32/PCM16/24/32, mono/stereo/quad/5.1/7.1, continuous cross-chunk resampling), steady 5 ms `ChatMixEngine` (algebraic soft-knee limiter above `0.75`, 8-frame underrun fade), `StreamingMicResampler` (zero-drop pull resampler to Virtual Mic `WasapiOut`).
+  - `VigemGamepadHost` (`Nefarius.ViGEm.Client` virtual Xbox 360 + rumble) + `GamepadWatchdog` (`1.5 s` timeout neutralize).
+  - `PolicyConfigSwitcher` (`IPolicyConfig`) + crash-safe `SpeakerRestoreStateMachine` (`%LocalAppData%\HearingAids\restore-state.json`) + tray + `SessionEnding`/`UnhandledException` hooks + Setup Diagnostics checklist.
+- **iOS Client (`ios/`):** `HearingAidsCore` SwiftPM package + `HearingAidsApp` SwiftUI app (iOS 16+, XcodeGen `project.yml`, zero paid entitlements).
+  - Verified on GitHub Actions `macos-15-intel` (`51999613691`): `swift test` PASS (cross-platform parity against `shared/test-vectors/protocol-vectors.json`), `xcodegen generate` + `xcodebuild CODE_SIGNING_ALLOWED=NO` PASS, `HearingAids-unsigned.ipa` artifact uploaded.
+  - Zero-alloc `OSAllocatedUnfairLock` RT `PcmRingBuffer`, per-tap isolated `MicTapPipeline` (`AVAudioConverter` handles HFP 8/16 kHz & built-in 44.1/48 kHz), Decision 1A `.playback` vs `.playAndRecord` policy, serialized `GamepadService` (`GCController` + continuous looping `CHHapticEngine` rumble with `.default` fallback & `resetHandler`), `GamingModeView` (OLED black + Mic Mode dropdown + ChatMix + Master).
 
 ## 3. Active Invariants & Guardrails
-- **Target Hardware:** Windows 10/11 PC (no Bluetooth) + **iPhone 13** (7-day free Apple ID sideloading via AltStore/SideStore/Sideloadly) + **AirPods Pro 2** + **Beats Studio 3** + **Xbox One S/X Controller (Model 1708, Bluetooth)** *(recommend updating controller firmware once via Windows Xbox Accessories app to enable BLE for better BT coexistence & lower latency)*.
-- **Transport (v1):** Lightning USB via Apple `usbmuxd` (`127.0.0.1:27015` → iOS `NWListener` on `127.0.0.1`), single multiplexed `TCP_NODELAY` stream.
-- **Audio & Mic Policy (Decision 1A):**
-  - Multi-stream PC audio + **Dual-Channel ChatMix** (Game vs. Discord balance sliders synced across PC & iOS, mixed on PC before sending 48 kHz 16-bit stereo PCM).
-  - **Mic Mode = `Off` OR `Mic Mute` ON** → switches `AVAudioSession` cleanly to pure `.playback` (guaranteeing full iOS **Audio Sharing** to Beats Studio 3 + AirPods Pro 2 and **Spatial Audio / Head Tracking**).
-  - **Mic Mode = `iPhone Mic` (unmuted)** → `.playAndRecord` + `.allowBluetoothA2DP` (no `.allowBluetooth`) + `setPreferredInput(.builtInMic)` for stereo A2DP + iPhone mic.
-  - **Mic Mode = `Headphone Mic (HFP)` (unmuted)** → `.playAndRecord` + `.allowBluetooth` (mono HFP warning in UI).
-- **Windows Speaker Restore (Decision 2A):** Automatically switch Windows Default Playback (`IPolicyConfig`) to the configured Main/Game virtual audio endpoint on USB connect, persist prior physical speaker ID to `%LocalAppData%\HearingAids\restore-state.json`, and restore automatically on disconnect, app exit, or crash recovery (with toggle to disable for VoiceMeeter).
-- **Controller:** iOS `GCController` → Windows `ViGEmBus` virtual Xbox 360 controller + bidirectional rumble via `CHHapticEngine`; zero all inputs on `1.5 s` heartbeat timeout; dim OLED-black screen-awake Gaming Mode.
-- **Zero Paid Apple Entitlements & No Local Mac:** iOS `.ipa` built via GitHub Actions (`macos-15` + XcodeGen + `CODE_SIGNING_ALLOWED=NO`) in `khasim007q/Hearing-Aids`.
-- **Windows Stack (designer call):** C# (.NET 8, WPF, `NAudio`, `Nefarius.ViGEm.Client`, `IPolicyConfig`, native `usbmuxd` TCP client).
+- **Cross-Platform Protocol Parity:** Both C# (`ProtocolCodecTests`) and Swift (`ProtocolVectorTests`) validate bit-for-bit against `shared/test-vectors/protocol-vectors.json` (`HAID` v1, port `49420`, `ControlSync.TelemetryOnly` bit `0x04`).
+- **Decision 1A & 2A:** Mic Off / Mic Muted → pure `.playback` (full Audio Sharing & Spatial Audio); Windows auto-switches default speakers on connect and restores on disconnect, app exit, or post-crash boot.
+- **Zero Paid Entitlements:** `CODE_SIGNING_ALLOWED=NO` unsigned `.ipa` ready for AltStore / SideStore / Sideloadly.
+- **Local Toolchain:** `.NET 8.0.428` SDK installed user-locally at `%LocalAppData%\Microsoft\dotnet\dotnet.exe`.
 
 ## 4. Worktree & Branch Audit
-- None yet (`git init` + push to `khasim007q/Hearing-Aids` pending design approval and planning).
+- Branch: `main` synced with `origin/main` (`5182301`). Working tree clean after final ledger commit.
 
 ## 5. Next Session Queue (Prioritized Todo)
-1. **Get User Approval of Design Spec:** User reviews `docs/superpowers/specs/2026-12-26-iphone-pc-bridge-design.md` and the 5 designer calls.
-2. **Invoke `writing-plans`:** Create detailed step-by-step implementation plan (Windows `.NET 8` WPF app, SwiftUI iOS app + XcodeGen, shared binary protocol + tests, GitHub Actions `.ipa` workflow).
-3. **Initialize Repo & Build (`Hearing Aids`):** `git init`, add `origin https://github.com/khasim007q/Hearing-Aids.git`, build & verify Windows app + unit tests locally, push to `main` and verify GitHub Actions macOS `.ipa` artifact build.
+1. **Real Hardware Verification (User's PC + iPhone 13):** Install Windows prerequisites (Apple Devices/iTunes for `usbmuxd`, `ViGEmBus`, VB-Cable/Hi-Fi Cable or VoiceMeeter), update Xbox Model 1708 firmware once via Xbox Accessories app for BLE, sideload `HearingAids-unsigned.ipa` from GitHub Actions run `51999613691`, and test live audio + Audio Sharing (AirPods Pro 2 + Beats Studio 3) + Discord mic + Xbox rumble.
+2. **Optional Hardware Tuning:** Verify `AudioSessionPolicy.classifyRoute` dual-output Audio Sharing detection (`a2dpCount + leCount >= 2`) on real W1 Beats Studio 3 + H2 AirPods Pro 2 hardware and fine-tune ring-buffer watermarks if BT jitter varies.
 
 ## 6. Recent Session Log
-- **2026-12-26 (Spec Finalized):** Completed builder review; user chose **1A** (Playback-first `.playback` when Mic Off/Muted for full Audio Sharing & Spatial Audio), **2A** (auto-switch Windows default speakers on connect with crash-safe restore), and provided GitHub repo `https://github.com/khasim007q/Hearing-Aids.git`. Updated design spec & ledger; awaiting final user approval of design doc before invoking `writing-plans`.
+- **2026-12-27 (Full Build, Adversarial Audit & CI Verification):** Installed `.NET 8.0.428` SDK, authored plan, implemented full Windows `.NET 8` WPF + iOS SwiftUI + shared golden vectors + GitHub Actions CI. Dispatched fresh `pro` adversarial reviewer which surfaced 6 Critical, 13 Important, and 10 Minor findings. Fixed all 6 Critical, all 13 Important, and 9 Minor bugs/gaps with reproducing TDD tests (42/42 C# + Swift XCTests passing). Verified green Windows + macOS `.ipa` CI run `51999613691` (`5182301`).
