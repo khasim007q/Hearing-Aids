@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "magicHex": "48414944",
+  "tcpPort": 49420,
+  "vectors": [
+    {
+      "name": "hello_windows_host",
+      "type": 1,
+      "sequence": 1,
+      "frameHex": "4841494401010c000100000080bb0000020110050a010000",
+      "fields": {
+        "sampleRate": 48000,
+        "downChannels": 2,
+        "upChannels": 1,
+        "bitsPerSample": 16,
+        "downFrameMs": 5,
+        "upFrameMs": 10,
+        "role": 1
+      }
+    },
+    {
+      "name": "heartbeat_sample",
+      "type": 2,
+      "sequence": 42,
+      "frameHex": "48414944010208002a00000000e876489a010000",
+      "fields": {
+        "timestampMs": 1762152343552
+      }
+    },
+    {
+      "name": "audio_down_2_stereo_frames",
+      "type": 3,
+      "sequence": 100,
+      "frameHex": "4841494401030800640000000080ff7f0100ffff",
+      "fields": {
+        "pcmHex": "0080ff7f0100ffff"
+      }
+    },
+    {
+      "name": "audio_up_3_mono_samples",
+      "type": 4,
+      "sequence": 101,
+      "frameHex": "48414944010406006500000000800000ff7f",
+      "fields": {
+        "pcmHex": "00800000ff7f"
+      }
+    },
+    {
+      "name": "gamepad_extremes_min_max",
+      "type": 5,
+      "sequence": 500,
+      "frameHex": "4841494401050c00f40100001190ff800080ff7f00000080",
+      "fields": {
+        "buttons": 36881,
+        "leftTrigger": 255,
+        "rightTrigger": 128,
+        "leftThumbX": -32768,
+        "leftThumbY": 32767,
+        "rightThumbX": 0,
+        "rightThumbY": -32768
+      }
+    },
+    {
+      "name": "rumble_dual_motor",
+      "type": 6,
+      "sequence": 77,
+      "frameHex": "48414944010604004d000000c864f401",
+      "fields": {
+        "largeMotor": 200,
+        "smallMotor": 100,
+        "durationMs": 500
+      }
+    },
+    {
+      "name": "control_sync_airpods_xbox",
+      "type": 7,
+      "sequence": 9,
+      "frameHex": "4841494401071f000900000001503c640101010d09416972506f64732050726f203258626f782031373038",
+      "fields": {
+        "micMode": 1,
+        "gameGain": 80,
+        "chatGain": 60,
+        "masterGain": 100,
+        "micMuted": true,
+        "audioSharingLikelyActive": false,
+        "sessionCategory": 1,
+        "bluetoothProfile": 1,
+        "routeName": "AirPods Pro 2",
+        "controllerName": "Xbox 1708"
+      }
+    }
+  ]
+}

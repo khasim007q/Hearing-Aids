@@ -1,0 +1,25 @@
+# .NET / Visual Studio
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.cache
+TestResults/
+*.trx
+
+# Swift / Xcode
+ios/.build/
+ios/HearingAidsCore/.build/
+ios/HearingAidsCore/.swiftpm/
+ios/HearingAids.xcodeproj/
+ios/build/
+*.ipa
+*.xcarchive
+*.DS_Store
+
+# Superpowers scratch
+.superpowers/
+
+# Local settings & logs
+*.log
