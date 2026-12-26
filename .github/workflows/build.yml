@@ -9,7 +9,7 @@ on:
 
 jobs:
   windows-build-and-test:
-    name: Windows (.NET 8 Build, Test & Release Zip)
+    name: Windows (.NET 8 Build, Static Analysis, Tests & Release)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -20,11 +20,71 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
-      - name: Build Windows solution (Release)
-        run: dotnet build windows/HearingAids.sln -c Release
+      - name: Build Windows solution with .NET Analyzers (Release)
+        run: >
+          dotnet build windows/HearingAids.sln
+          -c Release
+          -p:EnableNETAnalyzers=true
+          -p:AnalysisLevel=latest-recommended
 
-      - name: Run C# xUnit tests (including golden protocol vectors & TCP loopback)
-        run: dotnet test windows/HearingAids.sln -c Release --no-build --verbosity normal
+      - name: Run C# xUnit tests with structured TRX report
+        id: win_tests
+        run: |
+          New-Item -ItemType Directory -Force -Path ci-reports | Out-Null
+          dotnet test windows/HearingAids.sln `
+            -c Release `
+            --no-build `
+            --results-directory ci-reports `
+            --logger "trx;LogFileName=windows-tests.trx" `
+            --verbosity normal
+
+      - name: Generate structured Windows JSON summary
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path ci-reports | Out-Null
+          $trxPath = "ci-reports/windows-tests.trx"
+          $summary = [ordered]@{
+            platform = "windows"
+            commit = "${{ github.sha }}"
+            runId = "${{ github.run_id }}"
+            status = "missing_trx"
+            total = 0
+            passed = 0
+            failed = 0
+            skipped = 0
+            failures = @()
+          }
+          if (Test-Path $trxPath) {
+            [xml]$xml = Get-Content -Path $trxPath -Raw
+            $counters = $xml.TestRun.ResultSummary.Counters
+            $summary.status = $xml.TestRun.ResultSummary.outcome
+            $summary.total = [int]$counters.total
+            $summary.passed = [int]$counters.passed
+            $summary.failed = [int]$counters.failed
+            $summary.skipped = [int]$counters.notExecuted
+            $failedNodes = $xml.TestRun.Results.UnitTestResult | Where-Object { $_.outcome -eq "Failed" }
+            foreach ($f in $failedNodes) {
+              $summary.failures += [ordered]@{
+                testName = $f.testName
+                duration = $f.duration
+                message = $f.Output.ErrorInfo.Message
+                stackTrace = $f.Output.ErrorInfo.StackTrace
+              }
+            }
+          }
+          $summary | ConvertTo-Json -Depth 6 | Set-Content -Path "ci-reports/windows-summary.json" -Encoding UTF8
+          "### Windows CI Summary" >> $env:GITHUB_STEP_SUMMARY
+          "- **Outcome:** $($summary.status) ($($summary.passed)/$($summary.total) passed, $($summary.failed) failed)" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload Windows structured reports (JSON + TRX)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-report-windows
+          path: |
+            ci-reports/windows-summary.json
+            ci-reports/windows-tests.trx
 
       - name: Publish Windows self-contained x64 binary
         run: >
@@ -43,15 +103,17 @@ jobs:
           path: publish/HearingAids-Windows-x64/
 
   ios-test-and-ipa:
-    name: iOS (Swift XCTests + Unsigned IPA)
+    name: iOS (Swift XCTests, Entitlement Audit & Unsigned IPA)
     runs-on: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Run HearingAidsCore Swift XCTests (cross-platform protocol vectors, ring buffer, Decision 1A, gamepad)
+      - name: Run HearingAidsCore Swift XCTests with structured XUnit XML
         working-directory: ios/HearingAidsCore
-        run: swift test --verbose
+        run: |
+          mkdir -p ../../ci-reports
+          swift test --verbose --xunit-output ../../ci-reports/ios-tests.xml
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -74,14 +136,85 @@ jobs:
           SYMROOT="$PWD/build"
           build
 
-      - name: Package unsigned .ipa for AltStore / SideStore / Sideloadly
+      - name: Package unsigned .ipa & verify zero paid entitlements
         working-directory: ios
         run: |
           mkdir -p dist/Payload
           cp -R build/Release-iphoneos/HearingAids.app dist/Payload/HearingAids.app
+          if [ -e dist/Payload/HearingAids.app/embedded.mobileprovision ]; then
+            echo "ERROR: Unexpected provisioning profile in unsigned IPA"
+            exit 1
+          fi
           cd dist
           zip -r -y ../HearingAids-unsigned.ipa Payload
           ls -lh ../HearingAids-unsigned.ipa
+
+      - name: Generate structured iOS JSON summary
+        if: always()
+        run: |
+          mkdir -p ci-reports
+          python3 - <<'PY'
+          import json, os, xml.etree.ElementTree as ET
+
+          xml_path = "ci-reports/ios-tests.xml"
+          ipa_path = "ios/HearingAids-unsigned.ipa"
+          summary = {
+              "platform": "ios",
+              "commit": os.environ.get("GITHUB_SHA", ""),
+              "runId": os.environ.get("GITHUB_RUN_ID", ""),
+              "status": "missing_xml",
+              "total": 0,
+              "passed": 0,
+              "failed": 0,
+              "failures": [],
+              "ipaBuilt": os.path.exists(ipa_path),
+              "ipaSizeBytes": os.path.getsize(ipa_path) if os.path.exists(ipa_path) else 0,
+              "entitlementsFilesFound": [
+                  p for root, _, files in os.walk("ios")
+                  for p in [os.path.join(root, f) for f in files if f.endswith(".entitlements")]
+              ],
+          }
+
+          if os.path.exists(xml_path):
+              tree = ET.parse(xml_path)
+              root = tree.getroot()
+              cases = list(root.iter("testcase"))
+              failures = []
+              for tc in cases:
+                  fail = tc.find("failure")
+                  if fail is not None:
+                      failures.append({
+                          "className": tc.attrib.get("classname", ""),
+                          "testName": tc.attrib.get("name", ""),
+                          "message": fail.attrib.get("message", ""),
+                          "details": (fail.text or "").strip(),
+                      })
+              summary["total"] = len(cases)
+              summary["failed"] = len(failures)
+              summary["passed"] = len(cases) - len(failures)
+              summary["failures"] = failures
+              summary["status"] = "Passed" if len(failures) == 0 and len(cases) > 0 else "Failed"
+
+          with open("ci-reports/ios-summary.json", "w", encoding="utf-8") as f:
+              json.dump(summary, f, indent=2)
+
+          step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if step_summary:
+              with open(step_summary, "a", encoding="utf-8") as s:
+                  s.write("### iOS CI Summary\n")
+                  s.write(f"- **Tests:** {summary['status']} ({summary['passed']}/{summary['total']} passed, {summary['failed']} failed)\n")
+                  s.write(f"- **Unsigned IPA:** {'Built' if summary['ipaBuilt'] else 'Missing'} ({summary['ipaSizeBytes']} bytes)\n")
+                  s.write(f"- **Paid Entitlements Files:** {len(summary['entitlementsFilesFound'])}\n")
+          PY
+
+      - name: Upload iOS structured reports (JSON + XUnit XML)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-report-ios
+          path: |
+            ci-reports/ios-summary.json
+            ci-reports/ios-tests.xml
 
       - name: Upload Unsigned iOS IPA Artifact
         uses: actions/upload-artifact@v4

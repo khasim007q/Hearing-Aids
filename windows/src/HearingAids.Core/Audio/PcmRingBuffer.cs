@@ -32,8 +32,8 @@ public sealed class PcmRingBuffer
         int lowWatermarkFrames,
         int highWatermarkFrames)
     {
-        if (capacityFrames <= 0) throw new ArgumentOutOfRangeException(nameof(capacityFrames));
-        if (channels <= 0) throw new ArgumentOutOfRangeException(nameof(channels));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacityFrames);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(channels);
         if (lowWatermarkFrames < 0 || lowWatermarkFrames > highWatermarkFrames || highWatermarkFrames > capacityFrames)
             throw new ArgumentOutOfRangeException(nameof(lowWatermarkFrames), "Watermarks must satisfy 0 <= low <= high <= capacity.");
 

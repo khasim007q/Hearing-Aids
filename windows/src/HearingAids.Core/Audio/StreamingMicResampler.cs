@@ -25,8 +25,8 @@ public sealed class StreamingMicResampler
     {
         if (ring.Channels != 1)
             throw new ArgumentException("StreamingMicResampler requires a mono (1-channel) PcmRingBuffer.", nameof(ring));
-        if (targetSampleRate <= 0) throw new ArgumentOutOfRangeException(nameof(targetSampleRate));
-        if (targetChannels <= 0) throw new ArgumentOutOfRangeException(nameof(targetChannels));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(targetSampleRate);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(targetChannels);
 
         _ring = ring;
         _targetSampleRate = targetSampleRate;

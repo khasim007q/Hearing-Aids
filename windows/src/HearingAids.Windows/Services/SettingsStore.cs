@@ -19,6 +19,7 @@ public sealed class AppSettings
 
 public static class SettingsStore
 {
+    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private static readonly string FilePath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "HearingAids",
@@ -47,7 +48,7 @@ public static class SettingsStore
                 Directory.CreateDirectory(dir);
 
             string temp = FilePath + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(temp, JsonSerializer.Serialize(settings, JsonOptions));
             File.Move(temp, FilePath, overwrite: true);
         }
         catch

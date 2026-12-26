@@ -249,7 +249,7 @@ public sealed class WasapiAudioHost : IDisposable
 
     private void RunSteadyClockLoop(CancellationToken ct)
     {
-        timeBeginPeriod(1);
+        bool timerPeriodRaised = timeBeginPeriod(1) == 0;
         try
         {
             var pcmShorts = new short[ProtocolConstants.DownFrameSamplesPerChannel * 2];
@@ -283,7 +283,8 @@ public sealed class WasapiAudioHost : IDisposable
         }
         finally
         {
-            timeEndPeriod(1);
+            if (timerPeriodRaised)
+                _ = timeEndPeriod(1);
         }
     }
 

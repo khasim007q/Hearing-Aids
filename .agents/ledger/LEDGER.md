@@ -21,6 +21,7 @@
 - **Cross-Platform Protocol Parity:** Both C# (`ProtocolCodecTests`) and Swift (`ProtocolVectorTests`) validate bit-for-bit against `shared/test-vectors/protocol-vectors.json` (`HAID` v1, port `49420`, `ControlSync.TelemetryOnly` bit `0x04`).
 - **Decision 1A & 2A:** Mic Off / Mic Muted → pure `.playback` (full Audio Sharing & Spatial Audio); Windows auto-switches default speakers on connect and restores on disconnect, app exit, or post-crash boot.
 - **Zero Paid Entitlements:** `CODE_SIGNING_ALLOWED=NO` unsigned `.ipa` ready for AltStore / SideStore / Sideloadly.
+- **CI-First Structured Testing Protocol (User Preference):** Offload heavy build/test/static-analysis runs to GitHub Actions (`.github/workflows/build.yml`) rather than burning local compute; fetch machine-readable structured results (`ci-report-windows` → `windows-summary.json` + `windows-tests.trx`, `ci-report-ios` → `ios-summary.json` + `ios-tests.xml`) via `gh run download <run-id> -n ci-report-windows -n ci-report-ios` instead of scraping verbose raw logs.
 - **Local Toolchain:** `.NET 8.0.428` SDK installed user-locally at `%LocalAppData%\Microsoft\dotnet\dotnet.exe`.
 
 ## 4. Worktree & Branch Audit

@@ -45,8 +45,8 @@ public sealed class AudioFormatConverter
         int sourceChannels,
         PcmEncoding encoding)
     {
-        if (sourceSampleRate <= 0) throw new ArgumentOutOfRangeException(nameof(sourceSampleRate));
-        if (sourceChannels <= 0) throw new ArgumentOutOfRangeException(nameof(sourceChannels));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sourceSampleRate);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sourceChannels);
         if (rawInput.IsEmpty) return Array.Empty<float>();
 
         int bytesPerSample = encoding switch
@@ -172,8 +172,8 @@ public sealed class AudioFormatConverter
         int targetSampleRate,
         int targetChannels)
     {
-        if (targetSampleRate <= 0) throw new ArgumentOutOfRangeException(nameof(targetSampleRate));
-        if (targetChannels <= 0) throw new ArgumentOutOfRangeException(nameof(targetChannels));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(targetSampleRate);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(targetChannels);
         if (mono48kSamples.IsEmpty) return Array.Empty<float>();
 
         int srcFrames = mono48kSamples.Length;

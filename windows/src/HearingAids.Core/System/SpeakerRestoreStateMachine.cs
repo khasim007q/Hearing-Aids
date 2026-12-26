@@ -133,6 +133,7 @@ public sealed class SpeakerRestoreStateMachine
 
 public sealed class JsonFileRestoreStateStore : IRestoreStateStore
 {
+    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private readonly string _filePath;
 
     public JsonFileRestoreStateStore(string? filePath = null)
@@ -166,7 +167,7 @@ public sealed class JsonFileRestoreStateStore : IRestoreStateStore
             Directory.CreateDirectory(dir);
 
         string tempPath = _filePath + ".tmp";
-        string json = JsonSerializer.Serialize(record, new JsonSerializerOptions { WriteIndented = true });
+        string json = JsonSerializer.Serialize(record, JsonOptions);
         File.WriteAllText(tempPath, json);
         File.Move(tempPath, _filePath, overwrite: true);
     }

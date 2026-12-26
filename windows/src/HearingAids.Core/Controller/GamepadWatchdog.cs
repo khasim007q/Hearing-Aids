@@ -17,7 +17,7 @@ public sealed class GamepadWatchdog
 
     public GamepadWatchdog(TimeSpan timeout)
     {
-        if (timeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(timeout));
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
         _timeout = timeout;
     }
 
