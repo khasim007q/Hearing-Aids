@@ -44,7 +44,7 @@ jobs:
 
   ios-test-and-ipa:
     name: iOS (Swift XCTests + Unsigned IPA)
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
