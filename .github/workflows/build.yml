@@ -1,4 +1,4 @@
-name: Build & Test (Windows + iOS IPA)
+name: Build & Test (Windows + iOS IPA + Pytest E2E/Evals/Benchmarks)
 
 on:
   push:
@@ -9,7 +9,7 @@ on:
 
 jobs:
   windows-build-and-test:
-    name: Windows (.NET 8 Build, Static Analysis, Tests & Release)
+    name: Windows (.NET 8, Static Analysis, xUnit & Pytest E2E/Evals/Benchmarks)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -20,6 +20,11 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Build Windows solution with .NET Analyzers (Release)
         run: >
           dotnet build windows/HearingAids.sln
@@ -28,7 +33,6 @@ jobs:
           -p:AnalysisLevel=latest-recommended
 
       - name: Run C# xUnit tests with structured TRX report
-        id: win_tests
         run: |
           New-Item -ItemType Directory -Force -Path ci-reports | Out-Null
           dotnet test windows/HearingAids.sln `
@@ -37,6 +41,11 @@ jobs:
             --results-directory ci-reports `
             --logger "trx;LogFileName=windows-tests.trx" `
             --verbosity normal
+
+      - name: Run Pytest End-to-End, Audio Evals & Performance Benchmarks
+        run: |
+          python -m pip install --upgrade pip pytest
+          pytest tests/e2e -k "not swift" --junitxml=ci-reports/e2e-windows-junit.xml -v
 
       - name: Generate structured Windows JSON summary
         if: always()
@@ -75,9 +84,9 @@ jobs:
           }
           $summary | ConvertTo-Json -Depth 6 | Set-Content -Path "ci-reports/windows-summary.json" -Encoding UTF8
           "### Windows CI Summary" >> $env:GITHUB_STEP_SUMMARY
-          "- **Outcome:** $($summary.status) ($($summary.passed)/$($summary.total) passed, $($summary.failed) failed)" >> $env:GITHUB_STEP_SUMMARY
+          "- **C# xUnit:** $($summary.status) ($($summary.passed)/$($summary.total) passed, $($summary.failed) failed)" >> $env:GITHUB_STEP_SUMMARY
 
-      - name: Upload Windows structured reports (JSON + TRX)
+      - name: Upload Windows structured reports (JSON + TRX + JUnit + Evals/Benchmarks)
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -85,6 +94,9 @@ jobs:
           path: |
             ci-reports/windows-summary.json
             ci-reports/windows-tests.trx
+            ci-reports/e2e-windows-junit.xml
+            ci-reports/eval-benchmark-report.json
+            ci-reports/eval-benchmark-summary.md
 
       - name: Publish Windows self-contained x64 binary
         run: >
@@ -103,17 +115,30 @@ jobs:
           path: publish/HearingAids-Windows-x64/
 
   ios-test-and-ipa:
-    name: iOS (Swift XCTests, Entitlement Audit & Unsigned IPA)
+    name: iOS (Swift XCTests, Pytest Swift Interop/Benchmarks & Unsigned IPA)
     runs-on: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Run HearingAidsCore Swift XCTests with structured XUnit XML
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run HearingAidsCore Swift XCTests with absolute XUnit XML output
         working-directory: ios/HearingAidsCore
         run: |
-          mkdir -p ../../ci-reports
-          swift test --verbose --xunit-output ../../ci-reports/ios-tests.xml
+          mkdir -p "$GITHUB_WORKSPACE/ci-reports"
+          swift test --verbose --xunit-output "$GITHUB_WORKSPACE/ci-reports/ios-tests.xml"
+          test -f "$GITHUB_WORKSPACE/ci-reports/ios-tests.xml"
+
+      - name: Build HearingAidsCoreCLI (Release) & run Pytest Swift Interop + RT CoreAudio Benchmarks
+        run: |
+          (cd ios/HearingAidsCore && swift build -c release --product HearingAidsCoreCLI)
+          python3 -m pip install --upgrade pip pytest
+          HEARING_AIDS_SWIFT_CLI="$GITHUB_WORKSPACE/ios/HearingAidsCore/.build/release/HearingAidsCoreCLI" \
+            pytest tests/e2e -k "swift or golden" --junitxml=ci-reports/e2e-ios-junit.xml -v
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -202,12 +227,12 @@ jobs:
           if step_summary:
               with open(step_summary, "a", encoding="utf-8") as s:
                   s.write("### iOS CI Summary\n")
-                  s.write(f"- **Tests:** {summary['status']} ({summary['passed']}/{summary['total']} passed, {summary['failed']} failed)\n")
+                  s.write(f"- **Swift XCTests:** {summary['status']} ({summary['passed']}/{summary['total']} passed, {summary['failed']} failed)\n")
                   s.write(f"- **Unsigned IPA:** {'Built' if summary['ipaBuilt'] else 'Missing'} ({summary['ipaSizeBytes']} bytes)\n")
                   s.write(f"- **Paid Entitlements Files:** {len(summary['entitlementsFilesFound'])}\n")
           PY
 
-      - name: Upload iOS structured reports (JSON + XUnit XML)
+      - name: Upload iOS structured reports (JSON + XUnit XML + Pytest Interop/Benchmarks)
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -215,6 +240,9 @@ jobs:
           path: |
             ci-reports/ios-summary.json
             ci-reports/ios-tests.xml
+            ci-reports/e2e-ios-junit.xml
+            ci-reports/eval-benchmark-report.json
+            ci-reports/eval-benchmark-summary.md
 
       - name: Upload Unsigned iOS IPA Artifact
         uses: actions/upload-artifact@v4

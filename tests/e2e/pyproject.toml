@@ -1,0 +1,16 @@
+[project]
+name = "hearing-aids-e2e"
+version = "1.0.0"
+requires-python = ">=3.11"
+dependencies = [
+    "pytest>=8.3.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["."]
+addopts = "-v --strict-markers"
+markers = [
+    "e2e: End-to-end live process & TCP/usbmuxd tests",
+    "eval: Quantitative audio quality, spectral isolation, drift, and safety evaluations",
+    "benchmark: Throughput and p50/p95/p99 latency regression benchmarks",
+]

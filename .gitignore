@@ -23,3 +23,7 @@ ios/build/
 
 # Local settings & logs
 *.log
+ci-reports/
+.pytest_cache/
+__pycache__/
+

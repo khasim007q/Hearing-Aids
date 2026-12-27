@@ -11,11 +11,19 @@ let package = Package(
         .library(
             name: "HearingAidsCore",
             targets: ["HearingAidsCore"]
+        ),
+        .executable(
+            name: "HearingAidsCoreCLI",
+            targets: ["HearingAidsCoreCLI"]
         )
     ],
     targets: [
         .target(
             name: "HearingAidsCore"
+        ),
+        .executableTarget(
+            name: "HearingAidsCoreCLI",
+            dependencies: ["HearingAidsCore"]
         ),
         .testTarget(
             name: "HearingAidsCoreTests",
