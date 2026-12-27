@@ -126,12 +126,12 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Run HearingAidsCore Swift XCTests with absolute XUnit XML output
+      - name: Run HearingAidsCore Swift XCTests with XUnit XML output
         working-directory: ios/HearingAidsCore
         run: |
           mkdir -p "$GITHUB_WORKSPACE/ci-reports"
-          swift test --verbose --xunit-output "$GITHUB_WORKSPACE/ci-reports/ios-tests.xml"
-          test -f "$GITHUB_WORKSPACE/ci-reports/ios-tests.xml"
+          set -o pipefail
+          swift test --parallel --verbose --xunit-output "$GITHUB_WORKSPACE/ci-reports/ios-tests.xml" 2>&1 | tee "$GITHUB_WORKSPACE/ci-reports/ios-swift-test.log"
 
       - name: Build HearingAidsCoreCLI (Release) & run Pytest Swift Interop + RT CoreAudio Benchmarks
         run: |
@@ -179,15 +179,16 @@ jobs:
         run: |
           mkdir -p ci-reports
           python3 - <<'PY'
-          import json, os, xml.etree.ElementTree as ET
+          import json, os, re, xml.etree.ElementTree as ET
 
           xml_path = "ci-reports/ios-tests.xml"
+          log_path = "ci-reports/ios-swift-test.log"
           ipa_path = "ios/HearingAids-unsigned.ipa"
           summary = {
               "platform": "ios",
               "commit": os.environ.get("GITHUB_SHA", ""),
               "runId": os.environ.get("GITHUB_RUN_ID", ""),
-              "status": "missing_xml",
+              "status": "missing_results",
               "total": 0,
               "passed": 0,
               "failed": 0,
@@ -219,6 +220,15 @@ jobs:
               summary["passed"] = len(cases) - len(failures)
               summary["failures"] = failures
               summary["status"] = "Passed" if len(failures) == 0 and len(cases) > 0 else "Failed"
+          elif os.path.exists(log_path):
+              text = open(log_path, encoding="utf-8", errors="replace").read()
+              matches = re.findall(r"Test Case '-\[([^\s\]]+)\s+([^\]]+)\]' (passed|failed)", text)
+              failures = [{"className": c, "testName": m, "message": "failed", "details": ""} for c, m, s in matches if s == "failed"]
+              summary["total"] = len(matches)
+              summary["failed"] = len(failures)
+              summary["passed"] = len(matches) - len(failures)
+              summary["failures"] = failures
+              summary["status"] = "Passed" if len(failures) == 0 and len(matches) > 0 else "Failed"
 
           with open("ci-reports/ios-summary.json", "w", encoding="utf-8") as f:
               json.dump(summary, f, indent=2)
